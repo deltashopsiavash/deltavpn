@@ -8,7 +8,7 @@ overlay = Path(__file__).resolve().parents[1] / "delta"
 app = root / "V2rayNG/app"
 src = app / "src/main/java/com/v2ray/ang"
 (src / "delta").mkdir(exist_ok=True)
-for name in ("SubscriptionPolicy.kt", "DeltaSubscriptions.kt", "DeltaAccountApi.kt", "DeltaSessionStore.kt", "DeltaRefreshCursor.kt", "DeltaTraffic.kt", "DeltaTrafficView.kt", "DeltaPowerButton.kt"):
+for name in ("SubscriptionPolicy.kt", "DeltaSubscriptions.kt", "DeltaAccountApi.kt", "DeltaSessionStore.kt", "DeltaRefreshCursor.kt", "DeltaTraffic.kt", "DeltaTrafficView.kt", "DeltaPowerButton.kt", "DeltaSecurity.kt"):
     shutil.copy2(overlay / name, src / "delta" / name)
 shutil.copy2(overlay / "MainActivity.kt", src / "ui/main/MainActivity.kt")
 endpoint = os.environ.get("DELTA_APP_API_URL", "").strip() or "https://bot.deltajanebishop.ir/deltabotvps/delta_app_api.php"
@@ -324,7 +324,137 @@ for old,new in [
 ]:
     assert old in vpn_code, old
     vpn_code=vpn_code.replace(old,new,1)
+# Android owns lockdown enforcement, including while the process is dead.
+# Recover system starts using a fresh authenticated session, never an expired cached deadline.
+boot_start = vpn_code.index("    override fun onStartCommand(")
+boot_end = vpn_code.index("    override fun getService()",boot_start)
+vpn_code = vpn_code[:boot_start] + """    private val deltaSecurity get()=com.v2ray.ang.delta.DeltaSecurity
+    private var deltaBooting=false
+    private var deltaProbeFailures=0
+    private var deltaLastRepair=0L
+
+    fun reportDeltaSecurity(){
+        if(android.os.Build.VERSION.SDK_INT>=29){
+            com.v2ray.ang.helper.MessageHelper.sendMsg2UI(this,deltaSecurity.MESSAGE,
+                (if(isAlwaysOn) "1" else "0")+(if(isLockdownEnabled) "1" else "0"))
+        }
+    }
+
+    override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
+        NotificationManager.ensureForeground()
+        reportDeltaSecurity()
+        if(isRunning)return START_NOT_STICKY
+        val systemStart=intent==null||intent.action==SERVICE_INTERFACE
+        val deadline=intent?.getLongExtra("deltaDeadline",0L)?:0L
+        val token=intent?.getStringExtra("deltaToken").orEmpty()
+        if(!systemStart&&deadline>android.os.SystemClock.elapsedRealtime()&&token.matches(Regex("[a-f0-9]{64}"))){
+            if(deltaBooting){deltaGeneration++;deltaApi.cancelPending();deltaBooting=false;deltaSecurity.markRecovering(false)}
+            if(deltaSecurity.paused()){stopSelf();return START_NOT_STICKY}
+            beginDeltaTunnel(deadline,token)
+            return START_NOT_STICKY
+        }
+        if(!systemStart||deltaSecurity.paused()){stopSelf();return START_NOT_STICKY}
+        if(deltaBooting)return START_NOT_STICKY
+        deltaBooting=true
+        val generation=++deltaGeneration
+        recoverDeltaSession(generation,0)
+        return START_NOT_STICKY
+    }
+    private fun recoverDeltaSession(generation:Long,tries:Int){
+        if(generation!=deltaGeneration||deltaSecurity.paused()){deltaBooting=false;deltaSecurity.markRecovering(false);stopSelf();return}
+        deltaSecurity.markRecovering(true)
+        deltaExecutor.execute{
+            val result=runCatching{
+                val token=com.v2ray.ang.delta.DeltaSessionStore(this).read()?:error("Missing saved session")
+                SettingsManager.initAssets(this,assets)
+                deltaApi.session(token)
+            }
+            deltaHandler.post{
+                if(generation!=deltaGeneration)return@post
+                if(deltaSecurity.paused()){deltaBooting=false;deltaSecurity.markRecovering(false);stopSelf();return@post}
+                val a=result.getOrNull()
+                if(a!=null&&(!a.canConnect||a.remainingSeconds()<=0)){
+                    deltaSecurity.pause(true);deltaBooting=false;stopSelf();return@post
+                }
+                val revoked=result.exceptionOrNull() as? com.v2ray.ang.delta.DeltaApiException
+                if(revoked?.sessionRevoked==true||(revoked?.status==409&&revoked.reason=="dedicated_required")){
+                    deltaSecurity.pause(true);deltaBooting=false;stopSelf();return@post
+                }
+                val imported=a!=null&&a.configsReady&&a.configs.isNotEmpty()&&runCatching{
+                    val repo=com.v2ray.ang.delta.DeltaSubscriptions(this)
+                    repo.refresh(a.configs);repo.activateLatest()
+                    check(repo.canConnect())
+                    com.v2ray.ang.delta.DeltaRefreshCursor(a.token).applied(a,true)
+                    true
+                }.getOrDefault(false)
+                if(imported&&a!=null&&!deltaSecurity.paused()){
+                    deltaBooting=false;deltaSecurity.markRecovering(false)
+                    beginDeltaTunnel(a.deadlineElapsed,a.token)
+                }else if(tries<3){
+                    deltaSecurity.markRecovering(true)
+                    deltaHandler.postDelayed({recoverDeltaSession(generation,tries+1)},minOf(30000L,3000L*(1L shl tries)))
+                }else{
+                    deltaBooting=false;deltaSecurity.markRecovering(false);stopSelf()
+                }
+            }
+        }
+    }
+    private fun beginDeltaTunnel(deadline:Long,token:String){
+        if(deadline<=android.os.SystemClock.elapsedRealtime()||deltaSecurity.paused()){stopSelf();return}
+        if(!tryLockStart())return
+        deltaDeadline=deadline;deltaToken=token;deltaGeneration++
+        deltaProbeFailures=0;deltaLastRepair=0L
+        if(!setupVpnService()){
+            unlockStart();stopSelf();return
+        }
+        startService()
+        if(isRunning){
+            deltaHandler.removeCallbacksAndMessages(null)
+            deltaHandler.post(deltaExpiryCheck)
+            deltaHandler.postDelayed(deltaRefreshCheck,30000L)
+        }
+        reportDeltaSecurity()
+    }
+
+""" + vpn_code[boot_end:]
+vpn_code=replace_exact(vpn_code,"        if (isRunning) stopAllService()\n        deltaGeneration++","        deltaSecurity.markRecovering(false)\n        deltaApi.cancelPending()\n        if (isRunning) stopAllService()\n        deltaGeneration++")
+vpn_code=replace_exact(vpn_code,"        deltaGeneration++\n        deltaHandler.removeCallbacksAndMessages(null)\n//", "        deltaGeneration++\n        deltaHandler.removeCallbacksAndMessages(null)\n        deltaSecurity.markRecovering(false)\n//")
+# Full routing for Android lockdown: no per-app exceptions except the VPN application's own transport.
+vpn_code=replace_exact(vpn_code,"val bypassLan = SettingsManager.routingRulesetsBypassLan()","val bypassLan = SettingsManager.routingRulesetsBypassLan() && !(android.os.Build.VERSION.SDK_INT>=29 && isLockdownEnabled)")
+vpn_code=replace_exact(vpn_code,"if (MmkvManager.decodeSettingsBool(AppConfig.PREF_IPV6_ENABLED) == true) {","if (MmkvManager.decodeSettingsBool(AppConfig.PREF_IPV6_ENABLED) == true || (android.os.Build.VERSION.SDK_INT>=29 && isLockdownEnabled)) {")
+vpn_code=replace_exact(vpn_code,"        val selfPackageName = BuildConfig.APPLICATION_ID","        val selfPackageName = BuildConfig.APPLICATION_ID\n        if(android.os.Build.VERSION.SDK_INT>=29 && isLockdownEnabled){builder.addDisallowedApplication(selfPackageName);return}")
+# Health check is optional, uses the running core and only repairs after a fresh valid status.
+vpn_code=replace_exact(vpn_code,"                deltaHandler.post {\n                    if(!isRunning||generation!=deltaGeneration)return@post","""                val healthy=if(deltaSecurity.autoRecovery()&&result.getOrNull()?.canConnect==true)
+                    CoreServiceManager.deltaHealthProbe() else null
+                deltaHandler.post {
+                    if(!isRunning||generation!=deltaGeneration)return@post
+                    reportDeltaSecurity()
+                    if(healthy==true||!deltaSecurity.autoRecovery())deltaProbeFailures=0
+                    else if(healthy==false)deltaProbeFailures++
+""")
+vpn_code=replace_exact(vpn_code,"                        deltaDeadline=a.deadlineElapsed","""                        deltaDeadline=a.deadlineElapsed
+                        val now=android.os.SystemClock.elapsedRealtime()
+                        if(deltaProbeFailures>=2&&deltaSecurity.autoRecovery()&&!deltaSecurity.paused()&&(deltaLastRepair==0L||now-deltaLastRepair>=120000L)){
+                            deltaProbeFailures=0;deltaLastRepair=now
+                            if(!CoreServiceManager.reloadDeltaSubscription()){stopAllService();return@onSuccess}
+                        }""")
+# Stop rather than endlessly auto-reconnect an exhausted or explicitly revoked subscription.
+vpn_code=replace_exact(vpn_code,"if(!a.canConnect || a.remainingSeconds()<=0){stopAllService();return@onSuccess}","if(!a.canConnect || a.remainingSeconds()<=0){deltaSecurity.pause(true);stopAllService();return@onSuccess}")
+vpn_code=replace_exact(vpn_code,'if(it is com.v2ray.ang.delta.DeltaApiException && (it.sessionRevoked || (it.status==409 && it.reason=="dedicated_required")))stopAllService()','if(it is com.v2ray.ang.delta.DeltaApiException && (it.sessionRevoked || (it.status==409 && it.reason=="dedicated_required"))){deltaSecurity.pause(true);stopAllService()}')
+vpn_code=replace_exact(vpn_code,"if (left <= 0L) stopAllService() else","if (left <= 0L) {deltaSecurity.pause(true);stopAllService()} else")
 vpn.write_text(vpn_code)
+state_code=service_manager.read_text()
+state_code=replace_exact(state_code,"    fun reloadDeltaSubscription(): Boolean = reloadCore()","""    fun reloadDeltaSubscription(): Boolean = reloadCore()
+    fun deltaHealthProbe():Boolean?{
+        if(isReloading)return null
+        if(!isRunning())return false
+        val first=runCatching{coreController.measureDelay(SettingsManager.getDelayTestUrl())}.getOrDefault(-1L)
+        if(first>0L)return true
+        if(isReloading)return null
+        return runCatching{coreController.measureDelay(SettingsManager.getDelayTestUrl(true))>0L}.getOrDefault(false)
+    }""")
+state_code=replace_exact(state_code,"                    if (isOrderedBroadcast) resultCode = Activity.RESULT_OK","                    if (isOrderedBroadcast) resultCode = Activity.RESULT_OK\n                    (serviceControl.getService() as? com.v2ray.ang.service.CoreVpnService)?.reportDeltaSecurity()")
+service_manager.write_text(state_code)
 
 
 
@@ -332,8 +462,8 @@ gradle = app / "build.gradle.kts"
 s = gradle.read_text()
 for old, new in [
     ('applicationId = "com.v2ray.ang"', 'applicationId = "com.delta.vpn"'),
-    ('versionCode = 755', 'versionCode = 31'),
-    ('versionName = "2.3.15"', 'versionName = "1.8.4"'),
+    ('versionCode = 755', 'versionCode = 32'),
+    ('versionName = "2.3.15"', 'versionName = "1.8.5"'),
     ('applicationIdSuffix = ".fdroid"', ''),
 ]:
     assert old in s, old
@@ -373,7 +503,7 @@ for node in list(application):
     elif node.tag == "service" and name == ".service.CoreVpnService":
         for child in node.findall("meta-data"):
             if child.get(a+"name") == "android.net.VpnService.SUPPORTS_ALWAYS_ON":
-                child.set(a+"value","false")
+                child.set(a+"value","true")
 assert any(n.get(a+"name")==".ui.main.MainActivity" for n in application)
 tree.write(manifest, encoding="utf-8", xml_declaration=True)
 

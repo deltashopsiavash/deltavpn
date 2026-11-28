@@ -108,6 +108,60 @@ class MainActivity : ComponentActivity() {
     private var drain=false
     private var failure=""
     private lateinit var statePill:TextView
+    private lateinit var securityButton:Button
+    private lateinit var securityNote:TextView
+    private var daemonLockdown:Boolean?=null
+    private var daemonAlwaysOn:Boolean?=null
+    private var lastSecurityRefresh=0L
+    private var retryAt=0L
+    private var retryCount=0
+    private val security get()=com.v2ray.ang.delta.DeltaSecurity
+    private fun lockdown():Boolean?=security.lockdownSetting(this)?:daemonLockdown
+    private fun recoveryPending()=security.recovering()
+    private fun updateSecurity(){
+        if(!::securityNote.isInitialized)return
+        val lock=lockdown()
+        val recovering=recoveryPending()||retryAt>0L
+        securityNote.visibility=if(lock==true||recovering)View.VISIBLE else View.GONE
+        securityNote.text=when{
+            lock==true&&running->tr("🛡 کیل سوئیچ فعال است","🛡 Kill switch enabled")
+            lock==true&&recovering->tr("🛡 اینترنت بدون VPN مسدود است؛ در حال بازیابی…","🛡 Non-VPN traffic blocked; recovering…")
+            lock==true->tr("🛡 اینترنت بدون VPN مسدود است","🛡 Non-VPN traffic blocked")
+            else->tr("در حال تلاش برای اتصال مجدد…","Trying to reconnect…")
+        }
+        securityNote.setTextColor(if(lock==true&&!running)red else if(lock==true)green else muted)
+        if(::securityButton.isInitialized)securityButton.text=tr("🛡 تنظیمات امنیتی","🛡 Security settings")
+    }
+    private fun openVpnSettings(){
+        try{startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS))}
+        catch(_:Exception){Toast.makeText(this,tr("تنظیمات گوشی ← اتصالات ← VPN","Phone settings → Network → VPN"),Toast.LENGTH_LONG).show()}
+    }
+    private fun showSecurity(){
+        val content=column().apply{setPadding(dp(18),dp(12),dp(18),dp(12))}
+        val lock=lockdown()
+        val summary=when(lock){true->tr("کیل سوئیچ سیستم فعال است.","System kill switch is enabled.");false->tr("کیل سوئیچ سیستم فعال نیست.","System kill switch is off.");null->tr("وضعیت را در تنظیمات VPN اندروید بررسی کنید.","Check the status in Android VPN settings.")}
+        put(content,centered(summary,15,if(lock==true)green else fg,true))
+        put(content,label(tr("برای محافظت واقعی، در تنظیمات VPN گوشی کنار Delta VPN روی چرخ‌دنده بزنید و VPN دائمی (Always-on VPN) و مسدودسازی اتصال بدون VPN (Block connections without VPN) را روشن کنید. برای آزاد شدن اینترنت بعد از قطع دستی، مسدودسازی را از همان تنظیمات خاموش کنید.","For real protection, open Android VPN settings, tap the gear next to Delta VPN, and enable Always-on VPN and Block connections without VPN. To restore ordinary internet after a manual disconnect, disable blocking in the same settings."),14,fg),12)
+        val auto=Switch(this).apply{
+            text=tr("اتصال مجدد خودکار","Automatic recovery")
+            setTextColor(fg);isChecked=security.autoRecovery()
+            setOnCheckedChangeListener{_,checked->security.setAutoRecovery(checked);if(!checked){retryAt=0L;retryCount=0};updateSecurity()}
+        }
+        put(content,auto,15)
+        put(content,label(tr("بازیابی خودکار در صورت اختلال اتصال؛ برای بازیابی پس از بسته شدن پردازش یا روشن شدن گوشی، VPN دائمی سیستم لازم است. قطع دستی، تلاش خودکار دلتا را متوقف می‌کند.","Automatic recovery on connection trouble; system Always-on is needed for recovery after process death or reboot. Manual disconnect pauses Delta recovery."),12,muted),8)
+        val dialog=AlertDialog.Builder(this).setTitle(tr("تنظیمات امنیتی","Security settings")).setView(content)
+            .setPositiveButton(tr("تنظیمات VPN اندروید","Android VPN settings")){_,_->openVpnSettings()}
+            .setNegativeButton(tr("بستن","Close"),null).create()
+        dialog.show()
+        dialog.window?.setBackgroundDrawable(ColorDrawable(navy))
+    }
+    private fun scheduleRecovery(){
+        if(!security.autoRecovery()||security.paused()||account?.canConnect!=true||(account?.remainingSeconds()?:0)<=0||lockdown()==true||daemonAlwaysOn==true)return
+        if(retryCount>=3)return
+        retryAt=SystemClock.elapsedRealtime()+minOf(30000L,3000L*(1L shl retryCount))
+        retryCount++
+        updateSecurity()
+    }
     private fun attempting()=phase==Phase.SWITCH||phase==Phase.VERIFY||phase==Phase.QUICK||phase==Phase.START
     private lateinit var login: LinearLayout
     private lateinit var startup: LinearLayout
@@ -260,6 +314,12 @@ class MainActivity : ComponentActivity() {
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.getIntExtra("key", 0)) {
+                com.v2ray.ang.delta.DeltaSecurity.MESSAGE -> {
+                    val flags=intent.getStringExtra("content").orEmpty()
+                    daemonAlwaysOn=flags.getOrNull(0)?.let{it=='1'}
+                    daemonLockdown=flags.getOrNull(1)?.let{it=='1'}
+                    updateSecurity()
+                }
                 DeltaTraffic.MESSAGE -> {
                     val now = SystemClock.elapsedRealtime()
                     val sample = intent.getLongArrayExtra(DeltaTraffic.EXTRA)
@@ -301,7 +361,7 @@ class MainActivity : ComponentActivity() {
                 AppConfig.MSG_STATE_RUNNING, AppConfig.MSG_STATE_START_SUCCESS -> {
                     if(drain){stopPendingService();return}
                     if(attempting()&&phase!=Phase.START)return
-                    phase=Phase.IDLE;failure=""
+                    phase=Phase.IDLE;failure="";retryAt=0L;retryCount=0
                     if (!running || transitioning) clearTraffic()
                     val now=SystemClock.elapsedRealtime()
                     val serviceStart=intent.getStringExtra("content")?.toLongOrNull()
@@ -313,8 +373,10 @@ class MainActivity : ComponentActivity() {
                 AppConfig.MSG_STATE_NOT_RUNNING, AppConfig.MSG_STATE_STOP_SUCCESS -> {
                     if(attempting()&&phase!=Phase.START)return
                     if(phase==Phase.START){endAttempt(true,tr("سرویس اتصال متوقف شد.","VPN service stopped."));return}
+                    val unexpected=running&&!transitioning&&!logoutPending&&!security.paused()
                     if(activeTunnelPing){pingRequest=null;activeTunnelPing=false;activePingGuid=null}
                     connectedSince=0L; stateQueryGeneration++; stateKnown = true; running = false; transitioning = false; timer.removeCallbacks(timeout)
+                    if(unexpected)scheduleRecovery()
                     if (logoutPending) { logoutPending=false; signOut() }
                     else { render(if (account == null) tr("نام کاربری و رمز عبور را وارد کنید.","Enter username and password.") else tr("قطع اتصال","Disconnect")); maybeRestore() }
                 }
@@ -517,6 +579,8 @@ class MainActivity : ComponentActivity() {
         }
         put(connectionTimer,connectionTimeText,2)
         put(dashboard,connectionTimer,7,-2,-2,Gravity.CENTER_HORIZONTAL)
+        securityNote=centered("",13,muted,true).apply{visibility=View.GONE}
+        put(dashboard,securityNote,8)
 
         serverPicker=button(tr("🌐 سرورهای قابل اتصال","🌐 Available servers")+"  ▾",panel) {
             val show=serverSection.visibility!=View.VISIBLE
@@ -547,6 +611,8 @@ class MainActivity : ComponentActivity() {
         put(menu,quota,18)
         accountName=centered("—",14,fg,true);put(menu,accountName,16)
         put(menu,button(tr("📱 دستگاه‌ها","📱 Devices"),panel){showDevices()},12)
+        securityButton=button(tr("🛡 تنظیمات امنیتی","🛡 Security settings"),panel){showSecurity()}
+        put(menu,securityButton,10)
         put(menu,button(tr("تغییر زبان","Change language"),panel){chooseLanguage()},18)
         put(menu,button(tr("پشتیبانی","Support"),panel){openContact("support")},10)
         put(menu,button(tr("خرید اشتراک","Buy subscription"),panel){openContact("purchase")},10)
@@ -585,10 +651,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onResume() { super.onResume(); clearTraffic(); newsForeground=true;motion.active=true;motion.invalidate(); if(::connect.isInitialized)connect.setForegroundVisible(true); updateConnectionTimer(); if (ready && !attempting() && !drain) queryState(); refreshNews(true) }
+    override fun onResume() { super.onResume(); daemonLockdown=null;daemonAlwaysOn=null;updateSecurity();clearTraffic(); newsForeground=true;motion.active=true;motion.invalidate(); if(::connect.isInitialized)connect.setForegroundVisible(true); updateConnectionTimer(); if (ready && !attempting() && !drain) queryState(); refreshNews(true) }
     override fun onPause() { newsForeground=false;clearTraffic();motion.active=false;if(::connect.isInitialized)connect.setForegroundVisible(false);super.onPause() }
     private fun showDrawer() {
         drawer.visibility=View.VISIBLE
+        updateSecurity()
         refreshAppUpdate(true)
         val child=drawer.getChildAt(0)
         child.translationX=if(english)-child.width.toFloat() else child.width.toFloat()
@@ -674,6 +741,8 @@ class MainActivity : ComponentActivity() {
         MessageHelper.sendMsg2ServiceForResult(this, AppConfig.MSG_REGISTER_CLIENT, "") { handled ->
             if (isFinishing || isDestroyed || generation != stateQueryGeneration) return@sendMsg2ServiceForResult
             if (!handled) {
+                val wasRunning=running&&!transitioning
+                if(wasRunning)scheduleRecovery()
                 stateKnown = true
                 running = false
                 connectedSince=0L
@@ -774,12 +843,15 @@ class MainActivity : ComponentActivity() {
         message?.let { status.text = it; loginStatus.text = it }
         if (!transitioning && message == null && pingRequest==null && phase==Phase.IDLE) status.text = if(running)tr("اتصال برقرار است","Connected") else tr("برای اتصال لمس کنید","Tap to connect")
         val pending=attempting()
-        val failed=phase==Phase.FAILED
+        val blocked=lockdown()==true&&!running&&!pending
+        val failed=phase==Phase.FAILED||blocked
         val accent=when{running->Color.parseColor("#40F5A0");failed->Color.parseColor("#FF506C");else->Color.parseColor("#39DFFF")}
-        statePill.text=when{running->tr("✓ متصل شد","✓ Connected");phase==Phase.SWITCH->tr("آماده‌سازی VPN","Preparing VPN");phase==Phase.VERIFY->tr("در حال تأیید اعتبار","Validating subscription");phase==Phase.QUICK->tr("در حال یافتن سرور","Finding server");phase==Phase.START->tr("در حال اتصال به دلتا","Connecting to Delta");failed->tr("! اتصال ناموفق","! Connection failed");else->tr("قطع اتصال","Disconnected")}
+        statePill.text=when{running->tr("✓ متصل شد","✓ Connected");phase==Phase.SWITCH->tr("آماده‌سازی VPN","Preparing VPN");phase==Phase.VERIFY->tr("در حال تأیید اعتبار","Validating subscription");phase==Phase.QUICK->tr("در حال یافتن سرور","Finding server");phase==Phase.START->tr("در حال اتصال به دلتا","Connecting to Delta");blocked->tr("🛡 کیل سوئیچ فعال","🛡 Kill switch active");failed->tr("! اتصال ناموفق","! Connection failed");else->tr("قطع اتصال","Disconnected")}
         statePill.background=shape(Color.argb(45,Color.red(accent),Color.green(accent),Color.blue(accent)),24,accent)
         statePill.setTextColor(accent);statePill.setShadowLayer(dp(3).toFloat(),0f,0f,accent)
-        if(failed)status.text=failure
+        if(phase==Phase.FAILED)status.text=failure
+        if(blocked&&phase!=Phase.FAILED)status.text=tr("برای اتصال مجدد دایره را لمس کنید.","Tap to reconnect.")
+        updateSecurity()
         updateTraffic()
         connect.setConnectionState(running,pending||transitioning,failed,phase==Phase.VERIFY)
         updateConnectionTimer()
@@ -790,7 +862,7 @@ class MainActivity : ComponentActivity() {
             failed->tr("تلاش مجدد","Retry connection")
             else->tr("اتصال","Connect")
         }
-        connect.isEnabled=pending||(ready&&stateKnown&&!permissionPending&&!drain&&!busy&&!transitioning&&(pingRequest==null||running)&&(running||account?.canConnect==true||(account!=null&&usageStale)))
+        connect.isEnabled=pending||recoveryPending()||retryAt>0L||(ready&&stateKnown&&!permissionPending&&!drain&&!busy&&!transitioning&&(pingRequest==null||running)&&(running||account?.canConnect==true||(account!=null&&usageStale)))
         connect.alpha=if(connect.isEnabled||(account!=null&&(busy||transitioning||pingRequest!=null)))1f else 0.55f
         status.setTextColor(if(failed)red else if(running)green else muted)
         val editable=ready&&stateKnown&&!permissionPending&&!drain&&!pending&&!busy&&!transitioning&&!running&&pingRequest==null
@@ -1064,10 +1136,18 @@ class MainActivity : ComponentActivity() {
                 else if(running)LauncherManager.stopService(this@MainActivity)
             }
             val now = android.os.SystemClock.elapsedRealtime()
+            if(newsForeground&&now-lastSecurityRefresh>=3000L){
+                lastSecurityRefresh=now;updateSecurity()
+                if(!running&&!attempting()&&!drain&&recoveryPending())queryState()
+            }
+            if(newsForeground&&retryAt>0L&&now>=retryAt&&!running&&!attempting()&&!busy&&!drain&&!recoveryPending()){
+                retryAt=0L
+                if(security.autoRecovery()&&!security.paused())validateAccount(true)
+            }
             if(newsForeground&&account!=null&&now-newsLastPoll>=30000L)refreshNews()
             if(newsForeground&&account!=null&&drawer.visibility==View.VISIBLE)refreshAppUpdate()
             if (restoreRetryAt>0L && now>=restoreRetryAt && newsForeground && !busy && ready && stateKnown && account==null) maybeRestore(true)
-            if (ready && stateKnown && account != null && !attempting() && !drain && !busy && !transitioning && pingRequest==null && usagePoll?.isActive!=true && now-lastPoll>=30000L) {
+            if (ready && stateKnown && account != null && !recoveryPending() && !attempting() && !drain && !busy && !transitioning && pingRequest==null && usagePoll?.isActive!=true && now-lastPoll>=30000L) {
                 lastPoll=now
                 pollUsage()
             }
@@ -1075,7 +1155,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun maybeRestore(force: Boolean = false) {
-        if (!ready || !stateKnown || busy || account != null || (restoreAttempted && !force)) return
+        if (!ready || !stateKnown || busy || account != null || recoveryPending() || (restoreAttempted && !force)) return
         restoreAttempted = true
         restoreRetryAt=0L
         val token = sessionStore.read()
@@ -1111,6 +1191,7 @@ class MainActivity : ComponentActivity() {
     }
     private fun catalogRetryMessage()=tr("دریافت سرورها موقتاً ناموفق است؛ دوباره تلاش کنید.","Server list temporarily unavailable. Try again.")
     private fun invalidateSession(){
+        security.pause(true);retryAt=0L
         account?.let{DeltaRefreshCursor(it.token).clear()}
         account=null; sessionStore.clear(); catalogPending=false; restoreRetryAt=0L; usageStale=false
         cancelUsagePoll()
@@ -1200,7 +1281,8 @@ class MainActivity : ComponentActivity() {
     }
     private fun validateAccount(connectAfter:Boolean,quickAfter:Boolean=false){
         if(!connectAfter&&!quickAfter){pollUsage();return}
-        if(account==null||busy||transitioning||running||attempting()||permissionPending||drain||pingRequest!=null)return
+        if(account==null||busy||transitioning||running||attempting()||permissionPending||drain||recoveryPending()||pingRequest!=null)return
+        retryAt=0L
         cancelUsagePoll();attemptId++;wantQuick=quickAfter;phase=Phase.SWITCH;failure="";stateQueryGeneration++
         render(tr("در حال بررسی مجوز VPN و اتصال قبلی…","Checking VPN permission and previous connection…"))
         try{
@@ -1249,6 +1331,7 @@ class MainActivity : ComponentActivity() {
     }
     private fun endAttempt(failed:Boolean,message:String){
         val wasStarting=phase==Phase.START
+        if(!failed){security.pause(true);retryAt=0L;retryCount=0}
         attemptId++;attemptJob?.cancel();attemptJob=null;attemptApi?.cancelPending();attemptApi=null
         if(phase==Phase.VERIFY)busy=false
         if(phase==Phase.QUICK&&pingRequest!=null){
@@ -1269,6 +1352,7 @@ class MainActivity : ComponentActivity() {
     }
     private fun signOut() {
         if (busy || running || transitioning || pingRequest != null) return
+        security.pause(true);retryAt=0L
         cancelUsagePoll()
         val previous = account
         previous?.let{DeltaRefreshCursor(it.token).clear()}
@@ -1278,9 +1362,14 @@ class MainActivity : ComponentActivity() {
     }
     private fun toggle() {
         if(attempting()){endAttempt(false,tr("درخواست اتصال لغو شد.","Connection cancelled."));return}
+        if(recoveryPending()||retryAt>0L){
+            security.pause(true);retryAt=0L;retryCount=0;stopPendingService()
+            render(tr("بازیابی اتصال لغو شد.","Recovery cancelled."));return
+        }
         if(permissionPending||drain||busy||transitioning||(pingRequest!=null&&!running))return
         cancelUsagePoll()
         if (running) {
+            security.pause(true);retryAt=0L;retryCount=0
             if(activeTunnelPing){pingRequest=null;activeTunnelPing=false;activePingGuid=null}
             transitioning = true; render(tr("در حال قطع اتصال…","Disconnecting…"))
             LauncherManager.stopService(this); timer.postDelayed(timeout, 15000)
@@ -1294,6 +1383,7 @@ class MainActivity : ComponentActivity() {
         if(runCatching{VpnService.prepare(this)==null}.getOrDefault(false).not()){endAttempt(true,tr("مجوز VPN تغییر کرده است؛ دوباره تلاش کنید.","VPN permission changed; retry."));return}
         cancelUsagePoll()
         MmkvManager.encodeSettings(AppConfig.PREF_MODE,AppConfig.VPN)
+        security.pause(false)
         phase=Phase.START;transitioning=true;render(tr("در حال برقراری اتصال…","Connecting…"))
         if(!LauncherManager.startServiceFromToggle(this,account?.deadlineElapsed?:0L,account?.token.orEmpty()))endAttempt(true,tr("شروع سرویس ناموفق بود.","VPN service could not start."))
         else timer.postDelayed(timeout,20000)
