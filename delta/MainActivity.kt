@@ -120,13 +120,15 @@ class MainActivity : ComponentActivity() {
     private fun recoveryPending()=security.recovering()
     private fun updateSecurity(){
         if(!::securityNote.isInitialized)return
-        val lock=lockdown()
+        val systemLock=security.lockdownSetting(this)
+        val lock=systemLock?:daemonLockdown
         val recovering=recoveryPending()||retryAt>0L
         securityNote.visibility=if(lock==true||recovering)View.VISIBLE else View.GONE
         securityNote.text=when{
             lock==true&&running->tr("🛡 کیل سوئیچ فعال است","🛡 Kill switch enabled")
-            lock==true&&recovering->tr("🛡 اینترنت بدون VPN مسدود است؛ در حال بازیابی…","🛡 Non-VPN traffic blocked; recovering…")
-            lock==true->tr("🛡 اینترنت بدون VPN مسدود است","🛡 Non-VPN traffic blocked")
+            systemLock==true&&recovering->tr("🛡 اینترنت بدون VPN مسدود است؛ در حال بازیابی…","🛡 Non-VPN traffic blocked; recovering…")
+            systemLock==true->tr("🛡 اینترنت بدون VPN مسدود است","🛡 Non-VPN traffic blocked")
+            lock==true->tr("🛡 آخرین وضعیت: کیل سوئیچ فعال؛ تنظیمات سیستم را بررسی کنید.","🛡 Last status: kill switch on; verify in system settings.")
             else->tr("در حال تلاش برای اتصال مجدد…","Trying to reconnect…")
         }
         securityNote.setTextColor(if(lock==true&&!running)red else if(lock==true)green else muted)
@@ -437,6 +439,7 @@ class MainActivity : ComponentActivity() {
         put(startup, loader, 28, dp(30), dp(30), Gravity.CENTER_HORIZONTAL)
         startupStatus = centered(tr("در حال آماده‌سازی…","Preparing…"), 14, muted)
         put(startup, startupStatus, 14)
+        put(startup,button(tr("تنظیمات VPN اندروید","Android VPN settings"),panel){openVpnSettings()},14)
 
         put(login, centered("DELTA VPN", 29, fg, true), 16)
         put(login, roundLogo(), 14, dp(88), dp(88), Gravity.CENTER_HORIZONTAL)
@@ -474,6 +477,7 @@ class MainActivity : ComponentActivity() {
         contacts.addView(button(tr("خرید اشتراک","Buy subscription"),panel){openContact("purchase")},LinearLayout.LayoutParams(0,dp(50),1f).apply { marginEnd=dp(8) })
         contacts.addView(button(tr("پشتیبانی","Support"),panel){openContact("support")},LinearLayout.LayoutParams(0,dp(50),1f))
         put(login,contacts,10)
+        put(login,button(tr("تنظیمات VPN اندروید","Android VPN settings"),panel){openVpnSettings()},10)
         put(login, centered("v"+installedVersion(), 11, muted), 20)
 
         val menuButton=button("☰",panel){showDrawer()}
@@ -721,7 +725,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun requestSignOut(){
-        if(busy||transitioning||pingRequest!=null)return
+        if(busy||transitioning||pingRequest!=null||attempting()||recoveryPending())return
         if(running){
             logoutPending=true;toggle()
         }else signOut()
@@ -843,6 +847,7 @@ class MainActivity : ComponentActivity() {
         message?.let { status.text = it; loginStatus.text = it }
         if (!transitioning && message == null && pingRequest==null && phase==Phase.IDLE) status.text = if(running)tr("اتصال برقرار است","Connected") else tr("برای اتصال لمس کنید","Tap to connect")
         val pending=attempting()
+        val recovering=recoveryPending()||retryAt>0L
         val blocked=lockdown()==true&&!running&&!pending
         val failed=phase==Phase.FAILED||blocked
         val accent=when{running->Color.parseColor("#40F5A0");failed->Color.parseColor("#FF506C");else->Color.parseColor("#39DFFF")}
@@ -850,14 +855,15 @@ class MainActivity : ComponentActivity() {
         statePill.background=shape(Color.argb(45,Color.red(accent),Color.green(accent),Color.blue(accent)),24,accent)
         statePill.setTextColor(accent);statePill.setShadowLayer(dp(3).toFloat(),0f,0f,accent)
         if(phase==Phase.FAILED)status.text=failure
-        if(blocked&&phase!=Phase.FAILED)status.text=tr("برای اتصال مجدد دایره را لمس کنید.","Tap to reconnect.")
+        if(recovering&&!pending)status.text=tr("در حال بازیابی اتصال؛ برای لغو دایره را لمس کنید.","Recovering connection; tap to cancel.")
+        else if(blocked&&phase!=Phase.FAILED)status.text=tr("برای اتصال مجدد دایره را لمس کنید.","Tap to reconnect.")
         updateSecurity()
         updateTraffic()
         connect.setConnectionState(running,pending||transitioning,failed,phase==Phase.VERIFY)
         updateConnectionTimer()
         // The central power control is the sole connect/cancel/disconnect/retry action.
         connect.contentDescription=when{
-            pending->tr("لغو درخواست اتصال","Cancel connection request")
+            pending||recovering->tr("لغو درخواست اتصال","Cancel connection request")
             running->tr("قطع اتصال","Disconnect")
             failed->tr("تلاش مجدد","Retry connection")
             else->tr("اتصال","Connect")
@@ -868,7 +874,7 @@ class MainActivity : ComponentActivity() {
         val editable=ready&&stateKnown&&!permissionPending&&!drain&&!pending&&!busy&&!transitioning&&!running&&pingRequest==null
         val loginEditable = !busy && !running && !transitioning
         importButton.isEnabled = loginEditable; input.isEnabled = loginEditable; password.isEnabled = loginEditable
-        clearButton.isEnabled = ready && stateKnown && !busy && !transitioning && pingRequest==null && account!=null
+        clearButton.isEnabled = ready && stateKnown && !busy && !transitioning && !pending && !recovering && pingRequest==null && account!=null
         quickButton.isEnabled=editable && (account?.canConnect==true || (account!=null && usageStale))
         accountName.text=tr("نام کاربری: ","Username: ")+(account?.username?:"—")
         syncNewsIdentity()
@@ -1139,6 +1145,7 @@ class MainActivity : ComponentActivity() {
             if(newsForeground&&now-lastSecurityRefresh>=3000L){
                 lastSecurityRefresh=now;updateSecurity()
                 if(!running&&!attempting()&&!drain&&recoveryPending())queryState()
+                if(ready&&stateKnown&&account==null&&starting&&!busy&&!recoveryPending()&&!restoreAttempted)maybeRestore()
             }
             if(newsForeground&&retryAt>0L&&now>=retryAt&&!running&&!attempting()&&!busy&&!drain&&!recoveryPending()){
                 retryAt=0L
@@ -1348,6 +1355,7 @@ class MainActivity : ComponentActivity() {
                 timer.postDelayed({drain=false;queryState();render(message)},500)
             },1200)
         }
+        if(failed&&retryCount>0&&!security.paused())scheduleRecovery()
         render(message)
     }
     private fun signOut() {

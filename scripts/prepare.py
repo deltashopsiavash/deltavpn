@@ -365,7 +365,7 @@ vpn_code = vpn_code[:boot_start] + """    private val deltaSecurity get()=com.v2
         deltaSecurity.markRecovering(true)
         deltaExecutor.execute{
             val result=runCatching{
-                val token=com.v2ray.ang.delta.DeltaSessionStore(this).read()?:error("Missing saved session")
+                val token=com.v2ray.ang.delta.DeltaSessionStore(this).read()?:throw IllegalStateException("delta_missing_session")
                 SettingsManager.initAssets(this,assets)
                 deltaApi.session(token)
             }
@@ -374,6 +374,9 @@ vpn_code = vpn_code[:boot_start] + """    private val deltaSecurity get()=com.v2
                 if(deltaSecurity.paused()){deltaBooting=false;deltaSecurity.markRecovering(false);stopSelf();return@post}
                 val a=result.getOrNull()
                 if(a!=null&&(!a.canConnect||a.remainingSeconds()<=0)){
+                    deltaSecurity.pause(true);deltaBooting=false;stopSelf();return@post
+                }
+                if(result.exceptionOrNull()?.message=="delta_missing_session"){
                     deltaSecurity.pause(true);deltaBooting=false;stopSelf();return@post
                 }
                 val revoked=result.exceptionOrNull() as? com.v2ray.ang.delta.DeltaApiException
@@ -462,8 +465,8 @@ gradle = app / "build.gradle.kts"
 s = gradle.read_text()
 for old, new in [
     ('applicationId = "com.v2ray.ang"', 'applicationId = "com.delta.vpn"'),
-    ('versionCode = 755', 'versionCode = 32'),
-    ('versionName = "2.3.15"', 'versionName = "1.8.5"'),
+    ('versionCode = 755', 'versionCode = 33'),
+    ('versionName = "2.3.15"', 'versionName = "1.8.6"'),
     ('applicationIdSuffix = ".fdroid"', ''),
 ]:
     assert old in s, old
