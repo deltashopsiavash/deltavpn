@@ -26,3 +26,9 @@ assert 'glob("*/res/values*/*.xml")' in prep
 assert 'startupVpnHelp.visibility=if(starting&&restoreRetryAt>0L&&systemLock!=false)' in ui
 assert 'trackTintList=ColorStateList' in ui
 print("DELTA_SECURITY_UI_CONTRACTS_OK")
+
+assert 'const val QUERY=90472' in sec
+assert 'DeltaSecurity.QUERY ->' in prep
+assert 'daemonLockdown=flags[0]==' in ui
+assert 'class DeltaShieldView' in ui and 'age in 0L..8000L' in ui
+print("DELTA_SECURITY_LIVE_INDICATOR_CONTRACTS_OK")

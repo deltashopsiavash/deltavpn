@@ -8,6 +8,7 @@ import com.v2ray.ang.handler.MmkvManager
 /** System lockdown, not an app-owned switch: never report a local preference as protection. */
 object DeltaSecurity {
     const val MESSAGE=90471
+    const val QUERY=90472
     private const val AUTO="delta_security_auto_recovery_v1"
     private const val PAUSED="delta_security_manual_pause_v1"
     private const val RECOVERY="delta_security_recovery_elapsed_v1"

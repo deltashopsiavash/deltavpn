@@ -447,6 +447,11 @@ vpn_code=replace_exact(vpn_code,'if(it is com.v2ray.ang.delta.DeltaApiException 
 vpn_code=replace_exact(vpn_code,"if (left <= 0L) stopAllService() else","if (left <= 0L) {deltaSecurity.pause(true);stopAllService()} else")
 vpn.write_text(vpn_code)
 state_code=service_manager.read_text()
+state_code=replace_exact(state_code,"                AppConfig.MSG_REGISTER_CLIENT -> {","""                com.v2ray.ang.delta.DeltaSecurity.QUERY -> {
+                    if (isOrderedBroadcast) resultCode = Activity.RESULT_OK
+                    (serviceControl.getService() as? com.v2ray.ang.service.CoreVpnService)?.reportDeltaSecurity()
+                }
+                AppConfig.MSG_REGISTER_CLIENT -> {""")
 state_code=replace_exact(state_code,"    fun reloadDeltaSubscription(): Boolean = reloadCore()","""    fun reloadDeltaSubscription(): Boolean = reloadCore()
     fun deltaHealthProbe():Boolean?{
         if(isReloading)return null
@@ -464,8 +469,8 @@ gradle = app / "build.gradle.kts"
 s = gradle.read_text()
 for old, new in [
     ('applicationId = "com.v2ray.ang"', 'applicationId = "com.delta.vpn"'),
-    ('versionCode = 755', 'versionCode = 34'),
-    ('versionName = "2.3.15"', 'versionName = "1.8.7"'),
+    ('versionCode = 755', 'versionCode = 35'),
+    ('versionName = "2.3.15"', 'versionName = "1.8.8"'),
     ('applicationIdSuffix = ".fdroid"', ''),
 ]:
     assert old in s, old

@@ -114,18 +114,47 @@ class MainActivity : ComponentActivity() {
     private lateinit var loginVpnHelp:Button
     private var daemonLockdown:Boolean?=null
     private var daemonAlwaysOn:Boolean?=null
+    private var daemonSecurityAt=0L
+    private var securityDialog:Dialog?=null
+    private var securityShield:DeltaShieldView?=null
+    private var securitySummary:TextView?=null
+    private var securityQueryId=""
+    private var securityQueryAt=0L
+    private fun refreshSecurityState(){
+        val now=SystemClock.elapsedRealtime()
+        if(now-securityQueryAt<1000L)return
+        securityQueryAt=now
+        val id=java.util.UUID.randomUUID().toString()
+        securityQueryId=id
+        MessageHelper.sendMsg2ServiceForResult(this,security.QUERY,id){handled->
+            if(isDestroyed||id!=securityQueryId)return@sendMsg2ServiceForResult
+            if(!handled){daemonLockdown=null;daemonAlwaysOn=null;daemonSecurityAt=0L;updateSecurity()}
+        }
+    }
     private var lastSecurityRefresh=0L
     private var retryAt=0L
     private var retryCount=0
     private val security get()=com.v2ray.ang.delta.DeltaSecurity
-    private fun lockdown():Boolean?=security.lockdownSetting(this)?:daemonLockdown
+    private fun lockdown():Boolean?{
+        val age=SystemClock.elapsedRealtime()-daemonSecurityAt
+        return if(daemonSecurityAt>0L&&age in 0L..8000L&&daemonLockdown!=null)daemonLockdown
+        else security.lockdownSetting(this)
+    }
     private fun recoveryPending()=security.recovering()
     private fun updateSecurity(){
         val systemLock=security.lockdownSetting(this)
         if(::startupVpnHelp.isInitialized)startupVpnHelp.visibility=if(starting&&restoreRetryAt>0L&&systemLock!=false)View.VISIBLE else View.GONE
         if(::loginVpnHelp.isInitialized)loginVpnHelp.visibility=if(systemLock==true)View.VISIBLE else View.GONE
         if(!::securityNote.isInitialized)return
-        val lock=systemLock?:daemonLockdown
+        val lock=lockdown()
+        securityShield?.apply{
+            state=lock
+            contentDescription=when(lock){true->tr("کیل سوئیچ فعال","Kill switch enabled");false->tr("کیل سوئیچ خاموش","Kill switch off");null->tr("وضعیت نامشخص","Status unknown")}
+        }
+        securitySummary?.apply{
+            text=when(lock){true->tr("کیل سوئیچ فعال است","Kill switch enabled");false->tr("کیل سوئیچ غیرفعال است","Kill switch off");null->tr("برای تأیید وضعیت، به دلتا متصل شوید","Connect to Delta to verify status")}
+            setTextColor(if(lock==true)green else muted)
+        }
         val recovering=recoveryPending()||retryAt>0L
         securityNote.visibility=if(lock==true||recovering)View.VISIBLE else View.GONE
         securityNote.text=when{
@@ -154,7 +183,7 @@ class MainActivity : ComponentActivity() {
         }
         fun separator(){put(content,View(this).apply{setBackgroundColor(line)},16,-1,dp(1))}
         val heading=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
-        heading.addView(label("🛡",22,green,true),LinearLayout.LayoutParams(dp(36),-2))
+        heading.addView(DeltaShieldView(this).apply{state=true;contentDescription=tr("تنظیمات امنیتی","Security settings")},LinearLayout.LayoutParams(dp(30),dp(30)).apply{marginEnd=dp(6)})
         heading.addView(label(tr("تنظیمات امنیتی","Security settings"),21,fg,true),LinearLayout.LayoutParams(0,-2,1f))
         put(content,heading)
         separator()
@@ -164,14 +193,13 @@ class MainActivity : ComponentActivity() {
         put(killText,label("Kill Switch",19,fg,true).apply{gravity=Gravity.START})
         put(killText,label(tr("جلوگیری از عبور اینترنت بدون VPN","Block traffic outside VPN"),13,muted),5)
         killRow.addView(killText,LinearLayout.LayoutParams(0,-2,1f))
-        val indicator=label(if(lock==true)"✓" else if(lock==false)"○" else "?",22,if(lock==true)green else muted,true).apply{
-            gravity=Gravity.CENTER
-            contentDescription=when(lock){true->tr("فعال","Enabled");false->tr("غیرفعال","Disabled");null->tr("نامشخص","Unknown")}
-            background=shape(control,16,if(lock==true)green else line)
-        }
-        killRow.addView(indicator,LinearLayout.LayoutParams(dp(38),dp(38)).apply{marginStart=dp(10)})
+        val indicator=DeltaShieldView(this).apply{state=lock}
+        securityShield=indicator
+        killRow.addView(indicator,LinearLayout.LayoutParams(dp(30),dp(30)).apply{marginStart=dp(10)})
         put(content,killRow,16)
-        put(content,label(when(lock){true->tr("فعال در سیستم اندروید","Enabled in Android");false->tr("غیرفعال در سیستم اندروید","Disabled in Android");null->tr("وضعیت را در تنظیمات اندروید بررسی کنید","Verify status in Android settings")},12,if(lock==true)green else muted),8)
+        val summary=label("",12,muted)
+        securitySummary=summary
+        put(content,summary,8)
         val dialog=Dialog(this)
         put(content,button(tr("تنظیمات VPN اندروید","Android VPN settings"),control){dialog.dismiss();openVpnSettings()},12)
         separator()
@@ -194,7 +222,13 @@ class MainActivity : ComponentActivity() {
         put(content,button(tr("بستن","Close"),control){dialog.dismiss()},12)
         val scroll=ScrollView(this).apply{isFillViewport=false;addView(content)}
         dialog.setContentView(scroll)
+        securityDialog=dialog
+        dialog.setOnDismissListener{
+            if(securityDialog===dialog){securityDialog=null;securityShield=null;securitySummary=null}
+        }
         dialog.show()
+        updateSecurity()
+        refreshSecurityState()
         dialog.window?.apply{
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             val width=minOf(resources.displayMetrics.widthPixels-dp(32),dp(440))
@@ -362,9 +396,12 @@ class MainActivity : ComponentActivity() {
             when (intent.getIntExtra("key", 0)) {
                 com.v2ray.ang.delta.DeltaSecurity.MESSAGE -> {
                     val flags=intent.getStringExtra("content").orEmpty()
-                    daemonAlwaysOn=flags.getOrNull(0)?.let{it=='1'}
-                    daemonLockdown=flags.getOrNull(1)?.let{it=='1'}
-                    updateSecurity()
+                    if(flags.length==2&&flags.all{it=='0'||it=='1'}){
+                        daemonAlwaysOn=flags[0]=='1'
+                        daemonLockdown=flags[0]=='1'&&flags[1]=='1'
+                        daemonSecurityAt=SystemClock.elapsedRealtime()
+                        updateSecurity()
+                    }
                 }
                 DeltaTraffic.MESSAGE -> {
                     val now = SystemClock.elapsedRealtime()
@@ -701,7 +738,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onResume() { super.onResume(); daemonLockdown=null;daemonAlwaysOn=null;updateSecurity();clearTraffic(); newsForeground=true;motion.active=true;motion.invalidate(); if(::connect.isInitialized)connect.setForegroundVisible(true); updateConnectionTimer(); if (ready && !attempting() && !drain) queryState(); refreshNews(true) }
+    override fun onResume() { super.onResume(); daemonLockdown=null;daemonAlwaysOn=null;daemonSecurityAt=0L;securityQueryAt=0L;updateSecurity();refreshSecurityState();clearTraffic(); newsForeground=true;motion.active=true;motion.invalidate(); if(::connect.isInitialized)connect.setForegroundVisible(true); updateConnectionTimer(); if (ready && !attempting() && !drain) queryState(); refreshNews(true) }
     override fun onPause() { newsForeground=false;clearTraffic();motion.active=false;if(::connect.isInitialized)connect.setForegroundVisible(false);super.onPause() }
     private fun showDrawer() {
         drawer.visibility=View.VISIBLE
@@ -777,6 +814,7 @@ class MainActivity : ComponentActivity() {
         }else signOut()
     }
     override fun onDestroy() {
+        securityDialog?.dismiss()
         attemptJob?.cancel();attemptApi?.cancelPending();if(phase==Phase.START&&!running)stopPendingService();cancelUsagePoll();newsForeground=false;clearNews();if(::connect.isInitialized)connect.setForegroundVisible(false)
         if (pingRequest != null && !activeTunnelPing) MessageHelper.sendMsg2TestService(this, TestServiceMessage(AppConfig.MSG_MEASURE_CONFIG_CANCEL))
         timer.removeCallbacksAndMessages(null)
@@ -1190,6 +1228,7 @@ class MainActivity : ComponentActivity() {
             val now = android.os.SystemClock.elapsedRealtime()
             if(newsForeground&&now-lastSecurityRefresh>=3000L){
                 lastSecurityRefresh=now;updateSecurity()
+                if(securityDialog?.isShowing==true)refreshSecurityState()
                 if(!running&&!attempting()&&!drain&&recoveryPending())queryState()
                 if(ready&&stateKnown&&account==null&&starting&&!busy&&!recoveryPending()&&!restoreAttempted)maybeRestore()
             }
@@ -1498,5 +1537,36 @@ private class DeltaMotionView(context:Context):View(context){
             canvas.drawCircle(xs[i],ys[i],unit*(0.018f+0.013f*pulse),paint)
         }
         if(active&&enabled&&isShown)postInvalidateDelayed(33)
+    }
+}
+
+
+/** Draw a real tintable shield instead of an OEM-colored emoji or question-mark badge. */
+private class DeltaShieldView(context:Context):View(context){
+    var state:Boolean?=null
+        set(value){field=value;invalidate()}
+    private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
+    private val outline=android.graphics.Path().apply{
+        moveTo(16f,3f);lineTo(27f,7.5f);lineTo(26.4f,16f)
+        quadTo(25.5f,23.5f,16f,29f);quadTo(6.5f,23.5f,5.6f,16f)
+        lineTo(5f,7.5f);close()
+    }
+    override fun onDraw(canvas:Canvas){
+        super.onDraw(canvas)
+        val scale=minOf(width,height)/32f
+        if(scale<=0f)return
+        canvas.save()
+        canvas.translate((width-32f*scale)/2f,(height-32f*scale)/2f)
+        canvas.scale(scale,scale)
+        paint.color=if(state==true)Color.parseColor("#35E8A0") else Color.parseColor("#8192AD")
+        paint.style=Paint.Style.STROKE;paint.strokeWidth=2.6f
+        paint.strokeCap=Paint.Cap.ROUND;paint.strokeJoin=Paint.Join.ROUND
+        canvas.drawPath(outline,paint)
+        if(state==true){
+            canvas.drawLine(11f,15.5f,14.6f,19f,paint)
+            canvas.drawLine(14.6f,19f,21f,12f,paint)
+        }else if(state==false)canvas.drawLine(12f,16f,20f,16f,paint)
+        else {paint.style=Paint.Style.FILL;canvas.drawCircle(16f,16f,1.7f,paint)}
+        canvas.restore()
     }
 }
