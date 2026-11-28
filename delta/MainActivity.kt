@@ -108,7 +108,6 @@ class MainActivity : ComponentActivity() {
     private var drain=false
     private var failure=""
     private lateinit var statePill:TextView
-    private lateinit var steps:TextView
     private fun attempting()=phase==Phase.SWITCH||phase==Phase.VERIFY||phase==Phase.QUICK||phase==Phase.START
     private lateinit var login: LinearLayout
     private lateinit var startup: LinearLayout
@@ -413,13 +412,24 @@ class MainActivity : ComponentActivity() {
         contacts.addView(button(tr("خرید اشتراک","Buy subscription"),panel){openContact("purchase")},LinearLayout.LayoutParams(0,dp(50),1f).apply { marginEnd=dp(8) })
         contacts.addView(button(tr("پشتیبانی","Support"),panel){openContact("support")},LinearLayout.LayoutParams(0,dp(50),1f))
         put(login,contacts,10)
-        put(login, centered("v1.7.5", 11, muted), 20)
+        put(login, centered("v"+installedVersion(), 11, muted), 20)
 
         val menuButton=button("☰",panel){showDrawer()}
         menuButton.contentDescription=tr("منوی حساب","Account menu")
         val header=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
-        header.addView(menuButton,LinearLayout.LayoutParams(dp(52),dp(48)))
-        header.addView(View(this),LinearLayout.LayoutParams(0,1,1f))
+        // Symmetric header slots keep the brand exactly centered between menu and bell.
+        val menuFrame=FrameLayout(this)
+        menuFrame.addView(menuButton,FrameLayout.LayoutParams(dp(52),dp(48),Gravity.CENTER))
+        header.addView(menuFrame,LinearLayout.LayoutParams(dp(64),dp(56)))
+        val headerTitle=centered("DELTA VPN",26,fg,true).apply{
+            textDirection=View.TEXT_DIRECTION_LTR
+            gravity=Gravity.CENTER
+            maxLines=1
+            includeFontPadding=false
+            androidx.core.widget.TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+                this,14,26,1,android.util.TypedValue.COMPLEX_UNIT_SP)
+        }
+        header.addView(headerTitle,LinearLayout.LayoutParams(0,dp(56),1f))
         val bellFrame=FrameLayout(this).apply { clipChildren=false;clipToPadding=false }
         newsBell=button("🔔",panel){showNewsInbox()}.apply{
             contentDescription=tr("اطلاع‌رسانی","Announcements")
@@ -450,9 +460,8 @@ class MainActivity : ComponentActivity() {
         newsBadge.bringToFront()
         header.addView(bellFrame,LinearLayout.LayoutParams(dp(64),dp(56)))
         put(dashboard,header)
-        put(dashboard, centered("DELTA VPN", 30, fg, true), 0)
-        put(dashboard, roundLogo(), 14, dp(78), dp(78), Gravity.CENTER_HORIZONTAL)
-        dashboard.addView(View(this),LinearLayout.LayoutParams(1,0,0.45f))
+        // Fixed gaps prevent the logo touching the traffic panel on shorter screens.
+        put(dashboard, roundLogo(), 18, dp(74), dp(74), Gravity.CENTER_HORIZONTAL)
         val quota = column().apply {
             background = shape(panel, 18); setPadding(dp(16),dp(15),dp(16),dp(15))
         }
@@ -473,7 +482,7 @@ class MainActivity : ComponentActivity() {
 
         trafficPanel = DeltaTrafficView(this, english)
         dashboard.addView(trafficPanel, LinearLayout.LayoutParams(-1, dp(54)).apply {
-            leftMargin = dp(17); rightMargin = dp(17); gravity = Gravity.CENTER_HORIZONTAL
+            topMargin = dp(18); leftMargin = dp(17); rightMargin = dp(17); gravity = Gravity.CENTER_HORIZONTAL
         })
         connect = com.v2ray.ang.delta.DeltaPowerButton(this).apply {
             isFocusable = true
@@ -508,8 +517,6 @@ class MainActivity : ComponentActivity() {
         }
         put(connectionTimer,connectionTimeText,2)
         put(dashboard,connectionTimer,7,-2,-2,Gravity.CENTER_HORIZONTAL)
-        steps=centered("",12,muted,true).apply{setPadding(dp(10),dp(8),dp(10),dp(8));background=shape(panel,18)}
-        put(dashboard,steps,8)
 
         serverPicker=button(tr("🌐 سرورهای قابل اتصال","🌐 Available servers")+"  ▾",panel) {
             val show=serverSection.visibility!=View.VISIBLE
@@ -773,8 +780,6 @@ class MainActivity : ComponentActivity() {
         statePill.background=shape(Color.argb(45,Color.red(accent),Color.green(accent),Color.blue(accent)),24,accent)
         statePill.setTextColor(accent);statePill.setShadowLayer(dp(3).toFloat(),0f,0f,accent)
         if(failed)status.text=failure
-        steps.visibility=if(pending||running)View.VISIBLE else View.GONE
-        steps.text=when{running->tr("✓ تأیید اعتبار   ›   ✓ اتصال به دلتا","✓ Verified   ›   ✓ Connected");phase==Phase.SWITCH->tr("◌ مجوز و تعویض VPN   ›   تأیید اعتبار","◌ VPN permission   ›   Verify");phase==Phase.VERIFY->tr("◌ تأیید اعتبار   ›   اتصال به دلتا","◌ Verify   ›   Connect");else->tr("✓ تأیید اعتبار   ›   ◌ اتصال به دلتا","✓ Verified   ›   ◌ Connect")}
         updateTraffic()
         connect.setConnectionState(running,pending||transitioning,failed,phase==Phase.VERIFY)
         updateConnectionTimer()
