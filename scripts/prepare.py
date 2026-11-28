@@ -464,8 +464,8 @@ gradle = app / "build.gradle.kts"
 s = gradle.read_text()
 for old, new in [
     ('applicationId = "com.v2ray.ang"', 'applicationId = "com.delta.vpn"'),
-    ('versionCode = 755', 'versionCode = 33'),
-    ('versionName = "2.3.15"', 'versionName = "1.8.6"'),
+    ('versionCode = 755', 'versionCode = 34'),
+    ('versionName = "2.3.15"', 'versionName = "1.8.7"'),
     ('applicationIdSuffix = ".fdroid"', ''),
 ]:
     assert old in s, old
@@ -503,6 +503,9 @@ for node in list(application):
     elif node.tag == "service" and name in (".service.QSTileService", ".service.CoreRootService", ".service.CoreProxyOnlyService"):
         application.remove(node)
     elif node.tag == "service" and name == ".service.CoreVpnService":
+        # Android VPN settings may use the service label rather than the app label.
+        node.set(a+"label", "Delta VPN")
+        node.set(a+"icon", "@drawable/delta_icon")
         for child in node.findall("meta-data"):
             if child.get(a+"name") == "android.net.VpnService.SUPPORTS_ALWAYS_ON":
                 child.set(a+"value","true")
@@ -522,7 +525,8 @@ ET.SubElement(anchors, "certificates", {"src": "system"})
 network_tree.write(network_config, encoding="utf-8", xml_declaration=True)
 
 # Keep credentials out of Android cloud/device-transfer backups.
-for node in (app / "src/main/res").glob("values*/strings.xml"):
+# Flavor-specific resources (notably fdroid) override the main app_name.
+for node in (app / "src").glob("*/res/values*/*.xml"):
     value = node.read_text()
     value = re.sub(r'(<string name="app_name"[^>]*>).*?(</string>)', r'\g<1>Delta VPN\g<2>', value)
     node.write_text(value)

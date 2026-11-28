@@ -20,3 +20,9 @@ assert 'delta_security_recovery_elapsed_v1' in sec
 assert 'isLockdownEnabled' not in sec or 'lockdownSetting' in sec
 assert 'actionButton' not in ui and 'private lateinit var steps:TextView' not in ui
 print("DELTA_SECURITY_SOURCE_CONTRACTS_OK")
+
+assert 'node.set(a+"label", "Delta VPN")' in prep
+assert 'glob("*/res/values*/*.xml")' in prep
+assert 'startupVpnHelp.visibility=if(starting&&restoreRetryAt>0L&&systemLock!=false)' in ui
+assert 'trackTintList=ColorStateList' in ui
+print("DELTA_SECURITY_UI_CONTRACTS_OK")

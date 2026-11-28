@@ -110,6 +110,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var statePill:TextView
     private lateinit var securityButton:Button
     private lateinit var securityNote:TextView
+    private lateinit var startupVpnHelp:Button
+    private lateinit var loginVpnHelp:Button
     private var daemonLockdown:Boolean?=null
     private var daemonAlwaysOn:Boolean?=null
     private var lastSecurityRefresh=0L
@@ -119,8 +121,10 @@ class MainActivity : ComponentActivity() {
     private fun lockdown():Boolean?=security.lockdownSetting(this)?:daemonLockdown
     private fun recoveryPending()=security.recovering()
     private fun updateSecurity(){
-        if(!::securityNote.isInitialized)return
         val systemLock=security.lockdownSetting(this)
+        if(::startupVpnHelp.isInitialized)startupVpnHelp.visibility=if(starting&&restoreRetryAt>0L&&systemLock!=false)View.VISIBLE else View.GONE
+        if(::loginVpnHelp.isInitialized)loginVpnHelp.visibility=if(systemLock==true)View.VISIBLE else View.GONE
+        if(!::securityNote.isInitialized)return
         val lock=systemLock?:daemonLockdown
         val recovering=recoveryPending()||retryAt>0L
         securityNote.visibility=if(lock==true||recovering)View.VISIBLE else View.GONE
@@ -139,23 +143,63 @@ class MainActivity : ComponentActivity() {
         catch(_:Exception){Toast.makeText(this,tr("تنظیمات گوشی ← اتصالات ← VPN","Phone settings → Network → VPN"),Toast.LENGTH_LONG).show()}
     }
     private fun showSecurity(){
-        val content=column().apply{setPadding(dp(18),dp(12),dp(18),dp(12))}
+        val surface=Color.parseColor("#121A30")
+        val control=Color.parseColor("#192E4B")
+        val line=Color.parseColor("#29364E")
+        val direction=if(english)View.LAYOUT_DIRECTION_LTR else View.LAYOUT_DIRECTION_RTL
+        val content=column().apply{
+            layoutDirection=direction
+            setPadding(dp(20),dp(20),dp(20),dp(18))
+            background=shape(surface,22)
+        }
+        fun separator(){put(content,View(this).apply{setBackgroundColor(line)},16,-1,dp(1))}
+        val heading=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+        heading.addView(label("🛡",22,green,true),LinearLayout.LayoutParams(dp(36),-2))
+        heading.addView(label(tr("تنظیمات امنیتی","Security settings"),21,fg,true),LinearLayout.LayoutParams(0,-2,1f))
+        put(content,heading)
+        separator()
         val lock=lockdown()
-        val summary=when(lock){true->tr("کیل سوئیچ سیستم فعال است.","System kill switch is enabled.");false->tr("کیل سوئیچ سیستم فعال نیست.","System kill switch is off.");null->tr("وضعیت را در تنظیمات VPN اندروید بررسی کنید.","Check the status in Android VPN settings.")}
-        put(content,centered(summary,15,if(lock==true)green else fg,true))
-        put(content,label(tr("برای محافظت واقعی، در تنظیمات VPN گوشی کنار Delta VPN روی چرخ‌دنده بزنید و VPN دائمی (Always-on VPN) و مسدودسازی اتصال بدون VPN (Block connections without VPN) را روشن کنید. برای آزاد شدن اینترنت بعد از قطع دستی، مسدودسازی را از همان تنظیمات خاموش کنید.","For real protection, open Android VPN settings, tap the gear next to Delta VPN, and enable Always-on VPN and Block connections without VPN. To restore ordinary internet after a manual disconnect, disable blocking in the same settings."),14,fg),12)
+        val killRow=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+        val killText=column()
+        put(killText,label("Kill Switch",19,fg,true).apply{gravity=Gravity.START})
+        put(killText,label(tr("جلوگیری از عبور اینترنت بدون VPN","Block traffic outside VPN"),13,muted),5)
+        killRow.addView(killText,LinearLayout.LayoutParams(0,-2,1f))
+        val indicator=label(if(lock==true)"✓" else if(lock==false)"○" else "?",22,if(lock==true)green else muted,true).apply{
+            gravity=Gravity.CENTER
+            contentDescription=when(lock){true->tr("فعال","Enabled");false->tr("غیرفعال","Disabled");null->tr("نامشخص","Unknown")}
+            background=shape(control,16,if(lock==true)green else line)
+        }
+        killRow.addView(indicator,LinearLayout.LayoutParams(dp(38),dp(38)).apply{marginStart=dp(10)})
+        put(content,killRow,16)
+        put(content,label(when(lock){true->tr("فعال در سیستم اندروید","Enabled in Android");false->tr("غیرفعال در سیستم اندروید","Disabled in Android");null->tr("وضعیت را در تنظیمات اندروید بررسی کنید","Verify status in Android settings")},12,if(lock==true)green else muted),8)
+        val dialog=Dialog(this)
+        put(content,button(tr("تنظیمات VPN اندروید","Android VPN settings"),control){dialog.dismiss();openVpnSettings()},12)
+        separator()
+        val autoRow=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+        val autoText=column()
+        put(autoText,label(tr("اتصال مجدد خودکار","Automatic recovery"),17,fg,true))
+        put(autoText,label(tr("بازیابی اتصال هنگام اختلال","Recover connection on disruption"),13,muted),5)
+        autoRow.addView(autoText,LinearLayout.LayoutParams(0,-2,1f))
         val auto=Switch(this).apply{
-            text=tr("اتصال مجدد خودکار","Automatic recovery")
-            setTextColor(fg);isChecked=security.autoRecovery()
+            contentDescription=tr("اتصال مجدد خودکار","Automatic recovery")
+            isChecked=security.autoRecovery()
+            val states=arrayOf(intArrayOf(android.R.attr.state_checked),intArrayOf())
+            thumbTintList=ColorStateList.valueOf(Color.WHITE)
+            trackTintList=ColorStateList(states,intArrayOf(Color.parseColor("#13B879"),Color.parseColor("#42516A")))
             setOnCheckedChangeListener{_,checked->security.setAutoRecovery(checked);if(!checked){retryAt=0L;retryCount=0};updateSecurity()}
         }
-        put(content,auto,15)
-        put(content,label(tr("بازیابی خودکار در صورت اختلال اتصال؛ برای بازیابی پس از بسته شدن پردازش یا روشن شدن گوشی، VPN دائمی سیستم لازم است. قطع دستی، تلاش خودکار دلتا را متوقف می‌کند.","Automatic recovery on connection trouble; system Always-on is needed for recovery after process death or reboot. Manual disconnect pauses Delta recovery."),12,muted),8)
-        val dialog=AlertDialog.Builder(this).setTitle(tr("تنظیمات امنیتی","Security settings")).setView(content)
-            .setPositiveButton(tr("تنظیمات VPN اندروید","Android VPN settings")){_,_->openVpnSettings()}
-            .setNegativeButton(tr("بستن","Close"),null).create()
+        autoRow.addView(auto,LinearLayout.LayoutParams(-2,-2).apply{marginStart=dp(12)})
+        put(content,autoRow,17)
+        put(content,label(tr("برای فعال‌سازی کیل سوئیچ، کنار Delta VPN در تنظیمات اندروید، VPN دائمی و مسدودسازی اتصال بدون VPN را روشن کنید. برای آزاد شدن اینترنت پس از قطع دستی، مسدودسازی را از همان‌جا خاموش کنید.","To enable the kill switch, turn on Always-on VPN and Block connections without VPN next to Delta VPN in Android settings. Disable blocking there to restore ordinary internet after disconnecting."),12,muted),17)
+        put(content,button(tr("بستن","Close"),control){dialog.dismiss()},12)
+        val scroll=ScrollView(this).apply{isFillViewport=false;addView(content)}
+        dialog.setContentView(scroll)
         dialog.show()
-        dialog.window?.setBackgroundDrawable(ColorDrawable(navy))
+        dialog.window?.apply{
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            val width=minOf(resources.displayMetrics.widthPixels-dp(32),dp(440))
+            setLayout(width,-2)
+        }
     }
     private fun scheduleRecovery(){
         if(!security.autoRecovery()||security.paused()||account?.canConnect!=true||(account?.remainingSeconds()?:0)<=0||lockdown()==true||daemonAlwaysOn==true)return
@@ -439,7 +483,8 @@ class MainActivity : ComponentActivity() {
         put(startup, loader, 28, dp(30), dp(30), Gravity.CENTER_HORIZONTAL)
         startupStatus = centered(tr("در حال آماده‌سازی…","Preparing…"), 14, muted)
         put(startup, startupStatus, 14)
-        put(startup,button(tr("تنظیمات VPN اندروید","Android VPN settings"),panel){openVpnSettings()},14)
+        startupVpnHelp=button(tr("رفع مسدودسازی اینترنت","Restore internet access"),panel){openVpnSettings()}.apply{visibility=View.GONE}
+        put(startup,startupVpnHelp,14)
 
         put(login, centered("DELTA VPN", 29, fg, true), 16)
         put(login, roundLogo(), 14, dp(88), dp(88), Gravity.CENTER_HORIZONTAL)
@@ -477,7 +522,8 @@ class MainActivity : ComponentActivity() {
         contacts.addView(button(tr("خرید اشتراک","Buy subscription"),panel){openContact("purchase")},LinearLayout.LayoutParams(0,dp(50),1f).apply { marginEnd=dp(8) })
         contacts.addView(button(tr("پشتیبانی","Support"),panel){openContact("support")},LinearLayout.LayoutParams(0,dp(50),1f))
         put(login,contacts,10)
-        put(login,button(tr("تنظیمات VPN اندروید","Android VPN settings"),panel){openVpnSettings()},10)
+        loginVpnHelp=button(tr("رفع مسدودسازی اینترنت","Restore internet access"),panel){openVpnSettings()}.apply{visibility=View.GONE}
+        put(login,loginVpnHelp,10)
         put(login, centered("v"+installedVersion(), 11, muted), 20)
 
         val menuButton=button("☰",panel){showDrawer()}
