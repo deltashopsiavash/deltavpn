@@ -146,3 +146,14 @@ jobs:
             "output/$apk" "output/$apk.sha256" output/DeltaVPN-signing-cert.sha256 output/DeltaVPN-source.tar.gz
           gh release edit "$tag" -R "$repo" --draft=false --prerelease=false --latest
           echo "Public release published: https://github.com/$repo/releases/tag/$tag"
+
+      - uses: actions/checkout@v4
+        if: steps.release.outputs.ready == 'true'
+        with:
+          ref: main
+      - name: Update public Android download index
+        if: steps.release.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.DELTA_PUBLIC_RELEASE_TOKEN }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: python3 scripts/public-index.py android "$VERSION"
