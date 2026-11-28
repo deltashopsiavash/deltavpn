@@ -37,7 +37,7 @@ service_manager = src / "core/CoreServiceManager.kt"
 state_code = service_manager.read_text()
 state_anchor = "AppConfig.MSG_REGISTER_CLIENT -> {"
 assert state_code.count(state_anchor) == 1
-state_code = state_code.replace(state_anchor, state_anchor + "\n                    if (isOrderedBroadcast) resultCode = Activity.RESULT_OK", 1)
+state_code = state_code.replace(state_anchor, state_anchor + "\n                    if (isOrderedBroadcast) resultCode = Activity.RESULT_OK\n                    (serviceControl.getService() as? com.v2ray.ang.service.CoreVpnService)?.reportDeltaSecurity()", 1)
 assert "private fun reloadCore(): Boolean {" in state_code
 state_code = state_code.replace("private fun reloadCore(): Boolean {", "fun reloadDeltaSubscription(): Boolean = reloadCore()\n\n    private fun reloadCore(): Boolean {", 1)
 service_manager.write_text(state_code)
@@ -456,7 +456,6 @@ state_code=replace_exact(state_code,"    fun reloadDeltaSubscription(): Boolean 
         if(isReloading)return null
         return runCatching{coreController.measureDelay(SettingsManager.getDelayTestUrl(true))>0L}.getOrDefault(false)
     }""")
-state_code=replace_exact(state_code,"                    if (isOrderedBroadcast) resultCode = Activity.RESULT_OK","                    if (isOrderedBroadcast) resultCode = Activity.RESULT_OK\n                    (serviceControl.getService() as? com.v2ray.ang.service.CoreVpnService)?.reportDeltaSecurity()")
 service_manager.write_text(state_code)
 
 
