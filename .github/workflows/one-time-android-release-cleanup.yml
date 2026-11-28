@@ -1,0 +1,40 @@
+name: One-time public Android release cleanup
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/one-time-android-release-cleanup.yml']
+permissions:
+  contents: read
+jobs:
+  cleanup:
+    if: github.repository == 'deltashopsiavash/deltavpn' && github.event.head_commit.message == 'One-time public Android release cleanup before v1.8.8'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Delete only explicitly reviewed obsolete Android releases
+        env:
+          GH_TOKEN: ${{ secrets.DELTA_PUBLIC_RELEASE_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${GH_TOKEN:?Public release token missing}"
+          repo=deltacoms/deltavpn
+          tags=(v1.8.7 v1.8.6 v1.8.4 v1.8.3 v1.8.2 v1.8.1 v1.8.0 v1.7.9 v1.7.8 v1.7.7 v1.7.5 v1.7.3)
+          check_keep() {
+            [[ "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" == v1.8.8 ]]
+            gh release view v1.8.8 -R "$repo" --json isDraft,isPrerelease,assets | jq -e '.isDraft==false and .isPrerelease==false and any(.assets[]; .name=="DeltaVPN-1.8.8-arm64.apk") and any(.assets[]; .name=="DeltaVPN-source.tar.gz")' >/dev/null
+            gh release view windows-v0.1.7 -R "$repo" --json isDraft,isPrerelease,assets | jq -e '.isDraft==false and .isPrerelease==false and any(.assets[]; .name=="DeltaVPN-Setup-0.1.7-x64.exe")' >/dev/null
+          }
+          check_keep
+          # Preflight the entire explicit list before any deletion.
+          for tag in "${tags[@]}"; do
+            v="${tag#v}"
+            gh release view "$tag" -R "$repo" --json tagName,isDraft,isPrerelease,assets | jq -e --arg tag "$tag" --arg apk "DeltaVPN-$v-arm64.apk" '.tagName==$tag and .isDraft==false and .isPrerelease==false and ([.assets[].name]|sort)==([$apk,($apk+".sha256"),"DeltaVPN-signing-cert.sha256","DeltaVPN-source.tar.gz"]|sort)' >/dev/null
+          done
+          for tag in "${tags[@]}"; do
+            gh release delete "$tag" -R "$repo" --cleanup-tag --yes
+            echo "Deleted public Android release and tag: $tag"
+          done
+          check_keep
+          gh api --paginate "repos/$repo/releases?per_page=100" --jq '.[].tag_name'
+          echo "ONE_TIME_CLEANUP_COMPLETE"
