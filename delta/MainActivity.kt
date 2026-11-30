@@ -669,22 +669,48 @@ class MainActivity : ComponentActivity() {
         securityNote=centered("",13,muted,true).apply{visibility=View.GONE}
         put(dashboard,securityNote,8)
 
-        serverPicker=button(tr("🌐 سرورهای قابل اتصال","🌐 Available servers")+"  ▾",panel) {
+        val serverPanel=column().apply {
+            background=serverGradient("#E91B2B4D","#F00C172D",28,"#496AA1")
+            setPadding(dp(10),dp(10),dp(10),dp(14))
+        }
+        put(serverPanel,View(this).apply {
+            background=shape(Color.parseColor("#8EA6C8"),4)
+            importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        },0,dp(36),dp(4),Gravity.CENTER_HORIZONTAL)
+        serverPicker=button(tr("🌐 سرورهای قابل اتصال","🌐 Available servers")+"  ▴",panel) {
             val show=serverSection.visibility!=View.VISIBLE
+            serverSection.animate().cancel()
             serverSection.visibility=if(show)View.VISIBLE else View.GONE
             serverPicker.text=tr("🌐 سرورهای قابل اتصال","🌐 Available servers")+if(show)"  ▴" else "  ▾"
             if(show){serverSection.alpha=0f;serverSection.translationY=-dp(8).toFloat();serverSection.animate().alpha(1f).translationY(0f).setDuration(220).start()}
+        }.apply {
+            backgroundTintList=null; stateListAnimator=null
+            background=serverGradient("#126DA8","#15468B",24,"#20DFFF")
+            setTextColor(Color.WHITE);textSize=16f
+            minWidth=0;setPadding(dp(8),0,dp(8),0)
         }
-        put(dashboard,serverPicker,20)
-        serverSection=column().apply { visibility=View.GONE }
-        quickButton=button(tr("⚡ اتصال سریع","⚡ Quick connect")){validateAccount(false,true)}
-        pingButton=button(tr("📶 تست پینگ","📶 Ping"),panel){testServers()}.apply{textSize=12f;minWidth=0;setPadding(dp(6),0,dp(6),0)}
-        val serverActions=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
-        serverActions.addView(quickButton,LinearLayout.LayoutParams(0,dp(48),1.6f).apply{marginEnd=dp(8)})
-        serverActions.addView(pingButton,LinearLayout.LayoutParams(0,dp(48),1f))
-        put(serverSection,serverActions,10)
-        servers=column();put(serverSection,servers,8)
-        put(dashboard,serverSection)
+        put(serverPanel,serverPicker,10,-1,dp(48))
+        serverSection=column().apply { visibility=View.VISIBLE }
+        quickButton=button(tr("⚡ اتصال سریع","⚡ Quick connect")){validateAccount(false,true)}.apply {
+            backgroundTintList=null;stateListAnimator=null
+            background=serverGradient("#139CEB","#154BE4",16,"#20DFFF")
+            minWidth=0;textSize=14f;setTextColor(Color.WHITE);setPadding(dp(4),0,dp(4),0)
+        }
+        pingButton=button(tr("📶 تست پینگ","📶 Ping"),panel){testServers()}.apply {
+            backgroundTintList=null;stateListAnimator=null
+            background=serverGradient("#31496A","#19263F",16,"#496283")
+            minWidth=0;textSize=13f;setTextColor(Color.WHITE);setPadding(dp(4),0,dp(4),0)
+        }
+        val serverActions=LinearLayout(this).apply{
+            orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL
+            layoutDirection=View.LAYOUT_DIRECTION_LTR
+        }
+        serverActions.addView(pingButton,LinearLayout.LayoutParams(0,dp(48),1f).apply{rightMargin=dp(8)})
+        serverActions.addView(quickButton,LinearLayout.LayoutParams(0,dp(48),1.25f))
+        put(serverSection,serverActions,12)
+        servers=column();put(serverSection,servers,4)
+        put(serverPanel,serverSection)
+        put(dashboard,serverPanel,20)
         dashboard.addView(View(this),LinearLayout.LayoutParams(1,0,1f))
         put(dashboard, centered("v"+installedVersion(),11,muted),16)
 
@@ -719,7 +745,7 @@ class MainActivity : ComponentActivity() {
             override fun handleOnBackPressed(){
                 if(deviceScreen.visibility==View.VISIBLE)closeDevices()
                 else if(drawer.visibility==View.VISIBLE)hideDrawer()
-                else if(serverSection.visibility==View.VISIBLE)serverSection.visibility=View.GONE
+                else if(serverSection.visibility==View.VISIBLE){serverSection.visibility=View.GONE;serverPicker.text=tr("🌐 سرورهای قابل اتصال","🌐 Available servers")+"  ▾"}
                 else {isEnabled=false;onBackPressedDispatcher.onBackPressed();isEnabled=true}
             }
         })
@@ -974,37 +1000,97 @@ class MainActivity : ComponentActivity() {
         updateUsage()
         updateExpiry()
 
+        quickButton.alpha=if(quickButton.isEnabled)1f else 0.55f
+        pingButton.alpha=if(pingButton.isEnabled)1f else 0.55f
+        serverPicker.text=tr("🌐 سرورهای قابل اتصال","🌐 Available servers")+if(serverSection.visibility==View.VISIBLE)"  ▴" else "  ▾"
         servers.removeAllViews()
         val selected = MmkvManager.getSelectServer()
+        val best=repo.servers.filter{(delays[it]?:0L)>0L&&MmkvManager.decodeServerConfig(it)!=null}
+            .minByOrNull{delays[it]?:Long.MAX_VALUE}
         repo.servers.forEach { id ->
             val profile = MmkvManager.decodeServerConfig(id) ?: return@forEach
             val chosen = selected == id
             val latency = delays[id]
-            val color: Int = when {
-                latency == null -> muted
-                latency <= 0 -> red
-                latency < 150 -> green
-                latency < 350 -> yellow
-                else -> red
+            val color = when {
+                latency == null || latency <= 0L -> Color.parseColor("#899AB8")
+                latency < 100L -> Color.parseColor("#00E88F")
+                latency < 200L -> Color.parseColor("#FFD34E")
+                latency < 300L -> Color.parseColor("#FF9A42")
+                else -> Color.parseColor("#FF506C")
             }
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL; layoutDirection = View.LAYOUT_DIRECTION_LTR
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(12),dp(11),dp(12),dp(11))
-                background = shape(panel,12, if (chosen) blue else null)
-                isClickable = editable; isFocusable = editable
-                setOnClickListener { if (editable) { MmkvManager.setSelectServer(id); render(tr("سرور انتخاب شد.","Server selected.")) } }
+            val row=LinearLayout(this).apply {
+                orientation=LinearLayout.HORIZONTAL;layoutDirection=View.LAYOUT_DIRECTION_LTR
+                gravity=Gravity.CENTER_VERTICAL;minimumHeight=dp(58)
+                setPadding(dp(10),dp(10),dp(10),dp(10))
+                background=if(chosen)serverGradient("#174DAB","#102B61",18,"#20DFFF",2)
+                    else serverGradient("#273751","#161F36",18,"#394A69")
             }
-            val dot = View(this).apply { background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL; setColor(if (chosen) blue else color)
-            } }
-            row.addView(dot, LinearLayout.LayoutParams(dp(9),dp(9)).apply { marginEnd = dp(10) })
-            val names = column()
-            put(names,label(profile.remarks.ifBlank { tr("سرور","Server") },14,fg,true).apply { maxLines = 2 })
-    
-            row.addView(names,LinearLayout.LayoutParams(0,-2,1f))
-            row.addView(label(if (latency == null) "—" else if (latency <= 0) "Timeout" else "$latency ms",12,color,true))
+            val radio=FrameLayout(this).apply {
+                background=GradientDrawable().apply {
+                    shape=GradientDrawable.OVAL
+                    setColor(if(chosen)Color.parseColor("#1766D1") else Color.TRANSPARENT)
+                    setStroke(dp(2),Color.parseColor(if(chosen)"#73E8FF" else "#A4B5D1"))
+                }
+                importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            if(chosen)radio.addView(View(this).apply{
+                background=GradientDrawable().apply{shape=GradientDrawable.OVAL;setColor(Color.WHITE)}
+            },FrameLayout.LayoutParams(dp(8),dp(8),Gravity.CENTER))
+            row.addView(radio,LinearLayout.LayoutParams(dp(20),dp(20)).apply{rightMargin=dp(8)})
+            val name=profile.remarks.ifBlank{tr("سرور","Server")}
+            val flag=serverFlag(name)
+            if(flag.isNotEmpty())row.addView(centered(flag,19,Color.WHITE),LinearLayout.LayoutParams(dp(25),-2).apply{rightMargin=dp(5)})
+            row.addView(label(name,14,Color.parseColor("#F5F7FF"),true).apply{
+                maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END
+                textDirection=View.TEXT_DIRECTION_FIRST_STRONG;gravity=Gravity.LEFT or Gravity.CENTER_VERTICAL
+            },LinearLayout.LayoutParams(0,-2,1f))
+            row.addView(View(this).apply{setBackgroundColor(Color.parseColor("#51698D"))},
+                LinearLayout.LayoutParams(dp(1),dp(24)).apply{leftMargin=dp(5);rightMargin=dp(7)})
+            val pingText=if(latency==null||latency<=0L)"—" else "$latency ms"
+            row.addView(label(pingText,12,color,true).apply{
+                textDirection=View.TEXT_DIRECTION_LTR;maxLines=1;gravity=Gravity.RIGHT or Gravity.CENTER_VERTICAL
+            },LinearLayout.LayoutParams(-2,-2))
+            val bars=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.BOTTOM;importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO}
+            val level=when{latency==null||latency<=0L->0;latency<100L->4;latency<200L->3;latency<300L->2;else->1}
+            for(i in 0..3)bars.addView(View(this).apply {
+                background=shape(if(i<level)color else Color.parseColor("#43536D"),2)
+            },LinearLayout.LayoutParams(dp(3),dp(6+i*4)).apply{if(i>0)leftMargin=dp(2)})
+            row.addView(bars,LinearLayout.LayoutParams(-2,dp(18)).apply{leftMargin=dp(7)})
+            row.addView(centered(if(id==best)"👑" else "›",17,Color.parseColor(if(id==best)"#FFD34E" else "#A4B5D1")),LinearLayout.LayoutParams(dp(22),-2).apply{leftMargin=dp(3)})
+            row.contentDescription=name+", "+pingText+(if(chosen)", "+tr("انتخاب شده","Selected") else "")+(if(id==best)", "+tr("بهترین پینگ","Best ping") else "")
+            row.setOnClickListener { if (editable) { MmkvManager.setSelectServer(id); render(tr("سرور انتخاب شد.","Server selected.")) } }
+            row.isClickable=editable;row.isFocusable=editable
             put(servers,row,8)
+        }
+    }
+
+    private fun serverGradient(top:String,bottom:String,radius:Int,stroke:String,width:Int=1)=
+        GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(Color.parseColor(top),Color.parseColor(bottom))).apply {
+            cornerRadius=dp(radius).toFloat();setStroke(dp(width),Color.parseColor(stroke))
+        }
+
+    private fun serverFlag(name:String):String {
+        // Preserve flags supplied by the catalog; infer only from recognizable location names.
+        var offset=0
+        while(offset<name.length){
+            val cp=Character.codePointAt(name,offset)
+            if(cp in 0x1F1E6..0x1F1FF)return ""
+            offset+=Character.charCount(cp)
+        }
+        val n=name.lowercase(Locale.ROOT)
+        return when {
+            listOf("آلمان","المان","germany","frankfurt","deutschland").any{n.contains(it)}->"🇩🇪"
+            listOf("فنلاند","finland","helsinki").any{n.contains(it)}->"🇫🇮"
+            listOf("هلند","netherlands","amsterdam").any{n.contains(it)}->"🇳🇱"
+            listOf("فرانسه","france","paris").any{n.contains(it)}->"🇫🇷"
+            listOf("انگلستان","بریتانیا","united kingdom","london").any{n.contains(it)}->"🇬🇧"
+            listOf("آمریکا","امریکا","united states").any{n.contains(it)}->"🇺🇸"
+            listOf("ترکیه","turkey","istanbul","türkiye").any{n.contains(it)}->"🇹🇷"
+            listOf("سوئد","sweden","stockholm").any{n.contains(it)}->"🇸🇪"
+            listOf("سوئیس","switzerland","zurich").any{n.contains(it)}->"🇨🇭"
+            listOf("کانادا","canada","toronto").any{n.contains(it)}->"🇨🇦"
+            listOf("ایران","iran").any{n.contains(it)}->"🇮🇷"
+            else->"🌐"
         }
     }
     private fun clearNews(){
