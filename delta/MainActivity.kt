@@ -63,6 +63,26 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+    // The tile lives in the UI process and reuses the normal authenticated flow
+    // when an Activity already exists (including while the shade is open).
+    companion object {
+        internal var tileActivity: java.lang.ref.WeakReference<MainActivity>? = null
+    }
+    internal fun tilePending():Boolean = attempting() || recoveryPending() || retryAt>0L
+    internal fun tileCancel():Boolean {
+        if(!tilePending())return false
+        toggle()
+        return true
+    }
+    internal fun tileConnect():Boolean {
+        if(!ready||!stateKnown||starting||busy||transitioning||permissionPending||drain||pingRequest!=null||tilePending()){
+            Toast.makeText(this,tr("لطفاً کمی صبر کنید.","Please wait for the current operation."),Toast.LENGTH_SHORT).show()
+            return true
+        }
+        if(account==null||running)return false
+        validateAccount(true)
+        return true
+    }
     private lateinit var repo: DeltaSubscriptions
     private lateinit var root: LinearLayout
     private lateinit var status: TextView
@@ -480,6 +500,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        tileActivity=java.lang.ref.WeakReference(this)
         repo = DeltaSubscriptions(this)
         sessionStore = DeltaSessionStore(this)
         window.statusBarColor = navy
@@ -840,6 +861,7 @@ class MainActivity : ComponentActivity() {
         }else signOut()
     }
     override fun onDestroy() {
+        if(tileActivity?.get()===this)tileActivity=null
         securityDialog?.dismiss()
         attemptJob?.cancel();attemptApi?.cancelPending();if(phase==Phase.START&&!running)stopPendingService();cancelUsagePoll();newsForeground=false;clearNews();if(::connect.isInitialized)connect.setForegroundVisible(false)
         if (pingRequest != null && !activeTunnelPing) MessageHelper.sendMsg2TestService(this, TestServiceMessage(AppConfig.MSG_MEASURE_CONFIG_CANCEL))

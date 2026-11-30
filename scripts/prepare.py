@@ -11,6 +11,7 @@ src = app / "src/main/java/com/v2ray/ang"
 for name in ("SubscriptionPolicy.kt", "DeltaSubscriptions.kt", "DeltaAccountApi.kt", "DeltaSessionStore.kt", "DeltaRefreshCursor.kt", "DeltaTraffic.kt", "DeltaTrafficView.kt", "DeltaPowerButton.kt", "DeltaSecurity.kt"):
     shutil.copy2(overlay / name, src / "delta" / name)
 shutil.copy2(overlay / "MainActivity.kt", src / "ui/main/MainActivity.kt")
+shutil.copy2(overlay / "DeltaTileService.kt", src / "service/QSTileService.kt")
 endpoint = os.environ.get("DELTA_APP_API_URL", "").strip() or "https://bot.deltajanebishop.ir/deltabotvps/delta_app_api.php"
 if endpoint:
     u = urlsplit(endpoint)
@@ -343,8 +344,21 @@ vpn_code = vpn_code[:boot_start] + """    private val deltaSecurity get()=com.v2
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
         NotificationManager.ensureForeground()
         reportDeltaSecurity()
-        if(isRunning)return START_NOT_STICKY
-        val systemStart=intent==null||intent.action==SERVICE_INTERFACE
+        val tileStart=intent?.action==deltaSecurity.TILE_CONNECT
+        if(isRunning){
+            if(tileStart)deltaSecurity.markRecovering(false)
+            return START_NOT_STICKY
+        }
+        val systemStart=intent==null||intent.action==SERVICE_INTERFACE||tileStart
+        if(tileStart){
+            // Only our non-exported VPN service accepts this action; never trust a
+            // cached deadline or skip the fresh authenticated recovery flow.
+            if(android.net.VpnService.prepare(this)!=null||deltaSecurity.paused()){
+                deltaSecurity.markRecovering(false);stopSelf();return START_NOT_STICKY
+            }
+            MmkvManager.encodeSettings(AppConfig.PREF_MODE,AppConfig.VPN)
+            SettingsManager.refreshRuntimeSocksPort()
+        }
         val deadline=intent?.getLongExtra("deltaDeadline",0L)?:0L
         val token=intent?.getStringExtra("deltaToken").orEmpty()
         if(!systemStart&&deadline>android.os.SystemClock.elapsedRealtime()&&token.matches(Regex("[a-f0-9]{64}"))){
@@ -447,7 +461,12 @@ vpn_code=replace_exact(vpn_code,'if(it is com.v2ray.ang.delta.DeltaApiException 
 vpn_code=replace_exact(vpn_code,"if (left <= 0L) stopAllService() else","if (left <= 0L) {deltaSecurity.pause(true);stopAllService()} else")
 vpn.write_text(vpn_code)
 state_code=service_manager.read_text()
-state_code=replace_exact(state_code,"                AppConfig.MSG_REGISTER_CLIENT -> {","""                com.v2ray.ang.delta.DeltaSecurity.QUERY -> {
+state_code=replace_exact(state_code,"                AppConfig.MSG_REGISTER_CLIENT -> {","""                com.v2ray.ang.delta.DeltaSecurity.TILE_QUERY -> {
+                    if (isOrderedBroadcast) resultCode = Activity.RESULT_OK
+                    MessageHelper.sendMsg2UI(serviceControl.getService(),com.v2ray.ang.delta.DeltaSecurity.TILE_STATE,
+                        if(isRunning()) "1" else "0", intent?.getStringExtra("content"))
+                }
+                com.v2ray.ang.delta.DeltaSecurity.QUERY -> {
                     if (isOrderedBroadcast) resultCode = Activity.RESULT_OK
                     (serviceControl.getService() as? com.v2ray.ang.service.CoreVpnService)?.reportDeltaSecurity()
                 }
@@ -469,8 +488,8 @@ gradle = app / "build.gradle.kts"
 s = gradle.read_text()
 for old, new in [
     ('applicationId = "com.v2ray.ang"', 'applicationId = "com.delta.vpn"'),
-    ('versionCode = 755', 'versionCode = 36'),
-    ('versionName = "2.3.15"', 'versionName = "1.8.9"'),
+    ('versionCode = 755', 'versionCode = 37'),
+    ('versionName = "2.3.15"', 'versionName = "1.9.0"'),
     ('applicationIdSuffix = ".fdroid"', ''),
 ]:
     assert old in s, old
@@ -503,9 +522,23 @@ for node in list(application):
             f = ET.SubElement(node,"intent-filter")
             ET.SubElement(f,"action",{a+"name":"android.intent.action.MAIN"})
             ET.SubElement(f,"category",{a+"name":"android.intent.category.LAUNCHER"})
+            f = ET.SubElement(node,"intent-filter")
+            ET.SubElement(f,"action",{a+"name":"android.service.quicksettings.action.QS_TILE_PREFERENCES"})
+            ET.SubElement(f,"category",{a+"name":"android.intent.category.DEFAULT"})
     elif node.tag in ("activity-alias", "receiver"):
         application.remove(node)
-    elif node.tag == "service" and name in (".service.QSTileService", ".service.CoreRootService", ".service.CoreProxyOnlyService"):
+    elif node.tag == "service" and name == ".service.QSTileService":
+        node.set(a+"label", "DELTA VPN")
+        node.set(a+"icon", "@drawable/delta_stat")
+        node.set(a+"exported", "true")
+        node.set(a+"permission", "android.permission.BIND_QUICK_SETTINGS_TILE")
+        node.attrib.pop(a+"process", None)
+        node.attrib.pop(a+"foregroundServiceType", None)
+        for child in list(node):
+            if child.tag in ("property", "meta-data"):
+                node.remove(child)
+        ET.SubElement(node,"meta-data",{a+"name":"android.service.quicksettings.TOGGLEABLE_TILE",a+"value":"true"})
+    elif node.tag == "service" and name in (".service.CoreRootService", ".service.CoreProxyOnlyService"):
         application.remove(node)
     elif node.tag == "service" and name == ".service.CoreVpnService":
         # Android VPN settings may use the service label rather than the app label.
@@ -515,6 +548,7 @@ for node in list(application):
             if child.get(a+"name") == "android.net.VpnService.SUPPORTS_ALWAYS_ON":
                 child.set(a+"value","true")
 assert any(n.get(a+"name")==".ui.main.MainActivity" for n in application)
+assert any(n.get(a+"name")==".service.QSTileService" and n.get(a+"permission")=="android.permission.BIND_QUICK_SETTINGS_TILE" for n in application)
 tree.write(manifest, encoding="utf-8", xml_declaration=True)
 
 # The account API must use the system CA store, even though the upstream VPN

@@ -32,3 +32,18 @@ assert 'DeltaSecurity.QUERY ->' in prep
 assert 'daemonLockdown=flags[0]==' in ui
 assert 'class DeltaShieldView' in ui and 'age in 0L..8000L' in ui
 print("DELTA_SECURITY_LIVE_INDICATOR_CONTRACTS_OK")
+
+
+tile=(root/"delta/DeltaTileService.kt").read_text()
+assert 'android.permission.BIND_QUICK_SETTINGS_TILE' in prep
+assert 'node.set(a+"icon", "@drawable/delta_stat")' in prep
+assert 'systemStart=intent==null||intent.action==SERVICE_INTERFACE||tileStart' in prep
+assert 'android.net.VpnService.prepare(this)!=null||deltaSecurity.paused()' in prep
+assert 'recoverDeltaSession(generation,0)' in prep
+assert 'DeltaSecurity.TILE_CONNECT' in tile and 'startServiceFromToggle' not in tile
+assert 'DeltaSessionStore(this).read()==null' in tile
+assert 'DeltaSecurity.pause(true)' in tile and 'LauncherManager.stopService(this)' in tile
+assert 'TILE_QUERY' in prep and 'TILE_STATE' in tile
+assert 'tileActivity=java.lang.ref.WeakReference(this)' in ui
+assert 'validateAccount(true)' in ui
+print("DELTA_QUICK_TILE_SOURCE_CONTRACTS_OK")
