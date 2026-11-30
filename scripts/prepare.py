@@ -469,8 +469,8 @@ gradle = app / "build.gradle.kts"
 s = gradle.read_text()
 for old, new in [
     ('applicationId = "com.v2ray.ang"', 'applicationId = "com.delta.vpn"'),
-    ('versionCode = 755', 'versionCode = 35'),
-    ('versionName = "2.3.15"', 'versionName = "1.8.8"'),
+    ('versionCode = 755', 'versionCode = 36'),
+    ('versionName = "2.3.15"', 'versionName = "1.8.9"'),
     ('applicationIdSuffix = ".fdroid"', ''),
 ]:
     assert old in s, old
