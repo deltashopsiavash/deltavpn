@@ -47,3 +47,17 @@ assert 'TILE_QUERY' in prep and 'TILE_STATE' in tile
 assert 'tileActivity=java.lang.ref.WeakReference(this)' in ui
 assert 'validateAccount(true)' in ui
 print("DELTA_QUICK_TILE_SOURCE_CONTRACTS_OK")
+
+# Ping batches: every distinct GUID is tried before retrying failed native probes.
+assert 'runPass(targets, primary, if (onlyTcp) null else retry)' in prep
+assert 'runPass(retry.toList(), alternate, null)' in prep
+assert 'https://cp.cloudflare.com/generate_204' in prep
+assert 'getRealPingConcurrency().coerceIn(1, 4)' in prep
+assert 'currentCoroutineContext().ensureActive()' in prep
+assert 'pingTargets.all{it in delays}' in ui
+assert 'MSG_MEASURE_CONFIG_NOTIFY ->' in ui
+assert 'pingProgressAt < pingIdleLimitMs' in ui
+assert 'watchPingBatch(id)' in ui
+assert 'tr("بی‌پاسخ","No reply")' in ui
+assert 'tr("ناتمام","Incomplete")' in ui
+print("DELTA_PING_BATCH_SOURCE_CONTRACTS_OK")
