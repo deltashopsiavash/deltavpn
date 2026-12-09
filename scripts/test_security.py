@@ -50,7 +50,7 @@ print("DELTA_QUICK_TILE_SOURCE_CONTRACTS_OK")
 
 # Ping batches: every distinct GUID is tried before retrying failed native probes.
 assert 'runPass(targets, primary, if (onlyTcp) null else retry)' in prep
-assert 'runPass(retry.toList(), alternate, null)' in prep
+assert 'runPass(pending, endpoints[index], if (index < endpoints.lastIndex) retry else null)' in prep
 assert 'https://cp.cloudflare.com/generate_204' in prep
 assert 'getRealPingConcurrency().coerceIn(1, 4)' in prep
 assert 'currentCoroutineContext().ensureActive()' in prep
@@ -58,6 +58,23 @@ assert 'pingTargets.all{it in delays}' in ui
 assert 'MSG_MEASURE_CONFIG_NOTIFY ->' in ui
 assert 'pingProgressAt < pingIdleLimitMs' in ui
 assert 'watchPingBatch(id)' in ui
-assert 'tr("بی‌پاسخ","No reply")' in ui
+assert 'tr("تست ناموفق","Test failed")' in ui
 assert 'tr("ناتمام","Incomplete")' in ui
 print("DELTA_PING_BATCH_SOURCE_CONTRACTS_OK")
+
+# Active-server latency: authenticated catalog validation keeps same-GUID results;
+# active probes are independent of batch/usage polling and bind to daemon identity.
+assert 'prunePingHistory()\n                if(wantQuick)' in ui
+assert 'delays.keys.retainAll(current)' in ui
+assert 'private var activePingRequest: String?' in ui
+assert 'if(activePingRequest!=id)return' in ui
+assert 'guid!=runningGuid' in ui
+assert 'if(newsForeground&&running)maybeTestActivePing()' in ui
+assert 'activeLiveDelay=value' in ui
+assert 'running && id!=runningGuid -> "—"' in ui
+assert 'آخرین پینگ:' in ui
+assert 'deltaRunningState()' in prep
+assert 'testedGuid == deltaRunningGuid && testedSince == deltaConnectedSince' in prep
+assert 'https://captive.apple.com/hotspot-detect.html' in prep
+assert 'activeTunnelPing' not in ui
+print("DELTA_ACTIVE_PING_SOURCE_CONTRACTS_OK")
