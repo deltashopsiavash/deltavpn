@@ -65,7 +65,12 @@ print("DELTA_PING_BATCH_SOURCE_CONTRACTS_OK")
 # Active-server latency: authenticated catalog validation keeps same-GUID results;
 # active probes are independent of batch/usage polling and bind to daemon identity.
 assert 'prunePingHistory()\n                if(wantQuick)' in ui
-assert 'delays.keys.retainAll(current)' in ui
+assert 'profile.duplicateIdentity()' in ui
+assert 'MmkvManager.decodeServerRaw(guid)' in ui
+assert 'oldFingerprints[guid]==key' in ui
+assert 'byIdentity[key]?.singleOrNull()?.value' in ui
+assert 'if (value < 0L && retry != null)' in prep
+assert 'if (time >= 0L) break' in prep
 assert 'private var activePingRequest: String?' in ui
 assert 'if(activePingRequest!=id)return' in ui
 assert 'guid!=runningGuid' in ui
