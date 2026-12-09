@@ -11,7 +11,7 @@ assert 'android.net.VpnService.SUPPORTS_ALWAYS_ON' in prep
 assert 'deltaApi.session(token)' in prep and 'DeltaSessionStore(this).read()' in prep
 assert 'beginDeltaTunnel(a.deadlineElapsed,a.token)' in prep
 assert 'deltaSecurity.paused()' in prep and 'deltaSecurity.pause(true)' in prep
-assert 'deltaProbeFailures>=2' in prep and 'now-deltaLastRepair>=120000L' in prep
+assert 'deltaProbeFailures>=3' in prep and 'now-deltaLastRepair>=120000L' in prep
 assert 'isLockdownEnabled' in prep and 'isAlwaysOn' in prep
 assert 'Settings.ACTION_VPN_SETTINGS' in ui
 assert 'decodeSettingsBool(AUTO,false)' in sec
@@ -74,9 +74,20 @@ assert 'if (time >= 0L) break' in prep
 assert 'private var activePingRequest: String?' in ui
 assert 'if(activePingRequest!=id)return' in ui
 assert 'guid!=runningGuid' in ui
-assert 'if(newsForeground&&running)maybeTestActivePing()' in ui
+assert 'if(newsForeground&&running){updateActivePingLabel();maybeTestActivePing()}' in ui
 assert 'activeLiveDelay=value' in ui
-assert 'running && id!=runningGuid -> "—"' in ui
+assert 'catalogPingExpiresAt=SystemClock.elapsedRealtime()+15000L' in ui
+assert 'if(catalogPingExpiresAt>0L&&now>=catalogPingExpiresAt' in ui
+assert 'clearPingHistory();pingTargets=emptySet()' in ui
+assert 'if(value>=0L)10000L else 5000L' in ui
+assert 'activePingMeasuredAt=SystemClock.elapsedRealtime()' in ui
+assert 'deltaNormalizeLocalSocks(result.content' in prep
+assert 'java.net.Proxy.Type.SOCKS' in prep
+assert 'followRedirects(false).followSslRedirects(false)' in prep
+assert 'deltaMeasureRunning(url)' in prep
+assert 'deltaProbeConfig(configResult.content' in prep
+assert 'if (isRunning() || isReloading)' in prep
+assert 'if(network==upstream)onUnderlyingNetworksChanged(null)' in prep
 assert 'آخرین پینگ:' in ui
 assert 'deltaRunningState()' in prep
 assert 'testedGuid == deltaRunningGuid && testedSince == deltaConnectedSince' in prep
