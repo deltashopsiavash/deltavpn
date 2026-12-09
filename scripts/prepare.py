@@ -278,10 +278,10 @@ probe = probe[:start] + """    fun start() {
                         -1L
                     }
                     ensureActive()
-                    if (value <= 0L && retry != null) {
+                    if (value < 0L && retry != null) {
                         retry.add(guid)
                     } else {
-                        onEvent(RealPingEvent.Result(guid, if (value > 0L) value else -1L))
+                        onEvent(RealPingEvent.Result(guid, if (value >= 0L) value else -1L))
                         totalCount.decrementAndGet()
                     }
                 } finally {
@@ -344,7 +344,7 @@ state_code = state_code[:start] + """            val testedGuid = deltaRunningGu
                 } catch (_: Exception) {
                     -1L
                 }
-                if (time > 0L) break
+                if (time >= 0L) break
             }
             ensureActive()
             if (isReloading || testedGuid != deltaRunningGuid || testedSince != deltaConnectedSince) time = -1L
