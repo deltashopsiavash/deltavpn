@@ -86,11 +86,17 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x gradlew
-          if ! ./gradlew --no-daemon --stacktrace help; then
-            echo "::warning::Gradle configuration failed; retrying once with refreshed dependencies."
-            sleep 10
-            ./gradlew --no-daemon --refresh-dependencies --stacktrace help
-          fi
+          for attempt in 1 2 3; do
+            if ./gradlew --no-daemon --stacktrace --info help; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::Gradle configuration failed after three attempts; inspect repository resolution diagnostics."
+              exit 1
+            fi
+            echo "::warning::Gradle configuration attempt $attempt failed; retrying pinned dependencies."
+            sleep "$((attempt * 15))"
+          done
       - name: Compile ARM64 unsigned release APK
         working-directory: upstream/V2rayNG
         run: |
