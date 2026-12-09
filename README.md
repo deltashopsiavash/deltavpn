@@ -89,3 +89,7 @@ Open Security settings → Android VPN settings → Delta VPN gear → Always-on
 
 
 1.8.6 hardens the security settings entry points on startup/login, distinguishes last-reported state from readable system lockdown state, handles missing saved sessions, and adds structural CI checks. These checks are not a substitute for Android traffic-leak tests.
+
+
+## 1.9.1 — real ping batch completion
+Test distinct profiles in a first pass before retrying failed probes against an independent Cloudflare HTTPS endpoint. Cap concurrent native probes to four; keep upstream serialization of full custom Xray configs to avoid native teardown crashes. Track completed profiles, distinguish pending, no reply and incomplete states, and use a 90-second inactivity watchdog instead of a fixed two-minute whole-batch cutoff. Keep real tunnel measurements, no fabricated TCP-only values. While connected the existing single active-tunnel test remains unchanged. Verify with a physical Android device and the actual eight-node catalog on mobile data and Wi-Fi, including unreachable nodes, repeated tests, and quick connect. A test failure is not proof that the corresponding server is offline.
