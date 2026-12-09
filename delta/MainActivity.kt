@@ -515,7 +515,9 @@ class MainActivity : ComponentActivity() {
                     if(phase==Phase.START){endAttempt(true,tr("سرویس اتصال متوقف شد.","VPN service stopped."));return}
                     val unexpected=running&&!transitioning&&!logoutPending&&!security.paused()
                     resetActivePing()
-                    clearPingHistory();pingTargets=emptySet()
+                    if(running||transitioning||intent.getIntExtra("key",0)==AppConfig.MSG_STATE_STOP_SUCCESS){
+                        clearPingHistory();pingTargets=emptySet()
+                    }
                     connectedSince=0L; stateQueryGeneration++; stateKnown = true; running = false; transitioning = false; timer.removeCallbacks(timeout)
                     if(unexpected)scheduleRecovery()
                     if (logoutPending) { logoutPending=false; signOut() }
@@ -1033,6 +1035,14 @@ class MainActivity : ComponentActivity() {
             else -> tr("در حال اندازه‌گیری پینگ…","Measuring ping…")
         }
         activePingLabel.text="$name • $value"
+        if(phase==Phase.IDLE){
+            statePill.text=when{
+                fresh->tr("✓ متصل شد","✓ Connected")
+                activePingFailed->tr("تونل فعال • اینترنت نامشخص","Tunnel active • internet unverified")
+                else->tr("تونل فعال • در حال بررسی اینترنت","Tunnel active • checking internet")
+            }
+            status.text=if(fresh)tr("دسترسی اینترنت تأیید شد","Internet verified") else tr("دسترسی اینترنت در حال بررسی است","Checking internet access")
+        }
     }
     private fun pingBatchStatus():String {
         val done=pingTargets.count{it in delays}
@@ -1090,7 +1100,7 @@ class MainActivity : ComponentActivity() {
         val blocked=lockdown()==true&&!running&&!pending
         val failed=phase==Phase.FAILED||blocked
         val accent=when{running->Color.parseColor("#40F5A0");failed->Color.parseColor("#FF506C");else->Color.parseColor("#39DFFF")}
-        statePill.text=when{running&&activeLiveDelay==null->tr("تونل فعال • در حال بررسی اینترنت","Tunnel active • checking internet");running&&activePingFailed->tr("تونل فعال • اینترنت نامشخص","Tunnel active • internet unverified");running->tr("✓ متصل شد","✓ Connected");phase==Phase.SWITCH->tr("آماده‌سازی VPN","Preparing VPN");phase==Phase.VERIFY->tr("در حال تأیید اعتبار","Validating subscription");phase==Phase.QUICK->tr("در حال یافتن سرور","Finding server");phase==Phase.START->tr("در حال اتصال به دلتا","Connecting to Delta");blocked->tr("🛡 کیل سوئیچ فعال","🛡 Kill switch active");failed->tr("! اتصال ناموفق","! Connection failed");else->tr("قطع اتصال","Disconnected")}
+        statePill.text=when{running&&activePingFailed->tr("تونل فعال • اینترنت نامشخص","Tunnel active • internet unverified");running&&activeLiveDelay==null->tr("تونل فعال • در حال بررسی اینترنت","Tunnel active • checking internet");running->tr("✓ متصل شد","✓ Connected");phase==Phase.SWITCH->tr("آماده‌سازی VPN","Preparing VPN");phase==Phase.VERIFY->tr("در حال تأیید اعتبار","Validating subscription");phase==Phase.QUICK->tr("در حال یافتن سرور","Finding server");phase==Phase.START->tr("در حال اتصال به دلتا","Connecting to Delta");blocked->tr("🛡 کیل سوئیچ فعال","🛡 Kill switch active");failed->tr("! اتصال ناموفق","! Connection failed");else->tr("قطع اتصال","Disconnected")}
         statePill.background=shape(Color.argb(45,Color.red(accent),Color.green(accent),Color.blue(accent)),24,accent)
         statePill.setTextColor(accent);statePill.setShadowLayer(dp(3).toFloat(),0f,0f,accent)
         if(phase==Phase.FAILED)status.text=failure
