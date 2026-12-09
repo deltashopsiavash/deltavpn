@@ -391,6 +391,8 @@ class MainActivity : ComponentActivity() {
     private var nextActivePingAt = 0L
     private lateinit var activePingLabel: TextView
     private val delays = mutableMapOf<String, Long>()
+    // Memory-only digests of the exact profile (including raw custom configuration).
+    private val pingFingerprints = mutableMapOf<String, String>()
     private var pingTargets = emptySet<String>()
     private var pingProgressAt = 0L
     private val pingIdleLimitMs = 90000L
@@ -455,7 +457,7 @@ class MainActivity : ComponentActivity() {
                         val result = intent.getSerializableExtra("content") as? RealPingResult
                         if (result != null && result.guid in pingTargets) {
                             pingProgressAt=android.os.SystemClock.elapsedRealtime()
-                            delays[result.guid] = result.delayMillis
+                            recordPing(result.guid,result.delayMillis)
                             render(pingBatchStatus())
                         }
                     }
@@ -472,7 +474,7 @@ class MainActivity : ComponentActivity() {
                         if (quickMode && complete) finishQuick() else {
                             quickMode = false
                             if(phase==Phase.QUICK){endAttempt(true,tr("تست سرورها ناموفق بود.","Server test failed."));return}
-                            val ok=pingTargets.count{(delays[it]?:-1L)>0L}
+                            val ok=pingTargets.count{(delays[it]?:-1L)>=0L}
                             val total=pingTargets.size
                             render(if (complete) tr("تست کامل شد؛ $ok از $total پاسخ دادند.","Test complete: $ok of $total responded.") else tr("تست ناتمام؛ $ok از $total پاسخ دادند.","Test incomplete: $ok of $total responded."))
                         }
@@ -481,6 +483,7 @@ class MainActivity : ComponentActivity() {
                 AppConfig.MSG_STATE_RUNNING, AppConfig.MSG_STATE_START_SUCCESS -> {
                     if(drain){stopPendingService();return}
                     if(attempting()&&phase!=Phase.START)return
+                    if(running&&transitioning&&intent.getIntExtra("key",0)==AppConfig.MSG_STATE_RUNNING)return
                     phase=Phase.IDLE;failure="";retryAt=0L;retryCount=0
                     if (!running || transitioning) clearTraffic()
                     val now=SystemClock.elapsedRealtime()
@@ -964,7 +967,7 @@ class MainActivity : ComponentActivity() {
         val targets=repo.servers.distinct()
         pingTargets=targets.toSet()
         pingProgressAt=android.os.SystemClock.elapsedRealtime()
-        pingRequest=id;delays.clear();render(pingBatchStatus())
+        pingRequest=id;clearPingHistory();render(pingBatchStatus())
         // Explicit GUIDs only: never allow upstream test cleanup/sorting to modify the catalog.
         MessageHelper.sendMsg2TestService(this, TestServiceMessage(AppConfig.MSG_MEASURE_CONFIG_START, "", targets), id)
         watchPingBatch(id)
@@ -981,7 +984,6 @@ class MainActivity : ComponentActivity() {
         if(!force && now<nextActivePingAt)return
         val id=java.util.UUID.randomUUID().toString()
         activePingRequest=id;activePingGuid=guid
-        activePingFailed=false
         nextActivePingAt=now+60000L
         render()
         MessageHelper.sendMsg2ServiceForResult(this,AppConfig.MSG_MEASURE_DELAY,id){handled->
@@ -995,16 +997,16 @@ class MainActivity : ComponentActivity() {
         val guid=activePingGuid
         activePingRequest=null;activePingGuid=null
         if(!running||transitioning||guid==null||guid!=runningGuid)return
-        if(value>0L){
+        if(value>=0L){
             activeLiveDelay=value
-            delays[guid]=value
+            recordPing(guid,value)
             activePingFailed=false
         }else{
             // A failed HTTP probe does not imply the connected tunnel stopped.
             // Keep the last successful sample instead of overwriting it with -1.
             activePingFailed=true
         }
-        nextActivePingAt=SystemClock.elapsedRealtime()+(if(value>0L)60000L else 20000L)
+        nextActivePingAt=SystemClock.elapsedRealtime()+(if(value>=0L)60000L else 20000L)
         render()
     }
     private fun updateActivePingLabel(){
@@ -1015,7 +1017,7 @@ class MainActivity : ComponentActivity() {
         if(!show||guid==null)return
         val name=MmkvManager.decodeServerConfig(guid)?.remarks?.takeIf{it.isNotBlank()}?:tr("سرور فعال","Active server")
         val live=activeLiveDelay
-        val previous=(live?:delays[guid])?.takeIf{it>0L}
+        val previous=(live?:delays[guid])?.takeIf{it>=0L}
         val value=when{
             live!=null&&!activePingFailed -> tr("پینگ: $live ms","Ping: $live ms")
             previous!=null -> tr("آخرین پینگ: $previous ms","Last ping: $previous ms")
@@ -1046,7 +1048,7 @@ class MainActivity : ComponentActivity() {
     }
     private fun finishQuick(){
         quickMode=false
-        val best=delays.entries.filter{it.value>0&&it.key in repo.servers}.minByOrNull{it.value}
+        val best=delays.entries.filter{it.value>=0L&&it.key in repo.servers}.minByOrNull{it.value}
         if(phase!=Phase.QUICK)return
         if(best==null||account?.canConnect!=true||(account?.remainingSeconds()?:0)<=0){endAttempt(true,tr("هیچ سرور قابل اتصال پیدا نشد.","No reachable server found."));return}
         MmkvManager.setSelectServer(best.key)
@@ -1125,17 +1127,17 @@ class MainActivity : ComponentActivity() {
         servers.removeAllViews()
         val selected = if(running)runningGuid else MmkvManager.getSelectServer()
         val visibleServers=(repo.servers+if(running)listOfNotNull(runningGuid) else emptyList()).distinct()
-        val best=if(running)null else repo.servers.filter{(delays[it]?:0L)>0L&&MmkvManager.decodeServerConfig(it)!=null}
+        val best=if(running)null else repo.servers.filter{(delays[it]?:-1L)>=0L&&MmkvManager.decodeServerConfig(it)!=null}
             .minByOrNull{delays[it]?:Long.MAX_VALUE}
         visibleServers.forEach { id ->
             val profile = MmkvManager.decodeServerConfig(id) ?: return@forEach
             val chosen = selected == id
             val latency = if(running) {
-                if(id==runningGuid)(activeLiveDelay?:delays[id])?.takeIf{it>0L} else null
+                if(id==runningGuid)(activeLiveDelay?:delays[id])?.takeIf{it>=0L} else null
             } else delays[id]
             val color = when {
                 latency == null -> Color.parseColor("#899AB8")
-                latency <= 0L -> Color.parseColor("#FF506C")
+                latency < 0L -> Color.parseColor("#FF506C")
                 latency < 100L -> Color.parseColor("#00E88F")
                 latency < 200L -> Color.parseColor("#FFD34E")
                 latency < 300L -> Color.parseColor("#FF9A42")
@@ -1172,7 +1174,7 @@ class MainActivity : ComponentActivity() {
             val pingText=when {
                 running && id!=runningGuid -> "—"
                 running && latency!=null && (activeLiveDelay==null||activePingFailed) -> "~$latency ms"
-                latency!=null && latency>0L -> "$latency ms"
+                latency!=null && latency>=0L -> "$latency ms"
                 running && activePingFailed -> tr("نامشخص","Unknown")
                 running -> "…"
                 latency!=null -> tr("تست ناموفق","Test failed")
@@ -1184,7 +1186,7 @@ class MainActivity : ComponentActivity() {
                 textDirection=View.TEXT_DIRECTION_LTR;maxLines=1;gravity=Gravity.RIGHT or Gravity.CENTER_VERTICAL
             },LinearLayout.LayoutParams(-2,-2))
             val bars=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.BOTTOM;importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO}
-            val level=when{latency==null||latency<=0L->0;latency<100L->4;latency<200L->3;latency<300L->2;else->1}
+            val level=when{latency==null||latency<0L->0;latency<100L->4;latency<200L->3;latency<300L->2;else->1}
             for(i in 0..3)bars.addView(View(this).apply {
                 background=shape(if(i<level)color else Color.parseColor("#43536D"),2)
             },LinearLayout.LayoutParams(dp(3),dp(6+i*4)).apply{if(i>0)leftMargin=dp(2)})
@@ -1501,11 +1503,38 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+    private fun pingFingerprint(guid:String):String? = runCatching {
+        val profile=MmkvManager.decodeServerConfig(guid) ?: return@runCatching null
+        val raw=MmkvManager.decodeServerRaw(guid)
+        if(profile.configType==com.v2ray.ang.enums.EConfigType.CUSTOM && raw.isNullOrEmpty())return@runCatching null
+        val identity=com.google.gson.Gson().toJson(profile.duplicateIdentity())
+        val digest=java.security.MessageDigest.getInstance("SHA-256")
+        digest.update(identity.toByteArray(Charsets.UTF_8))
+        digest.update(0.toByte())
+        digest.update(raw.orEmpty().toByteArray(Charsets.UTF_8))
+        digest.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
+    }.getOrNull()
+    private fun recordPing(guid:String,value:Long){
+        delays[guid]=value
+        pingFingerprint(guid)?.let{pingFingerprints[guid]=it}?:pingFingerprints.remove(guid)
+    }
+    private fun clearPingHistory(){
+        delays.clear();pingFingerprints.clear()
+    }
     private fun prunePingHistory(){
-        // GUIDs are reused when the authenticated catalog digest is unchanged.
-        // Never attach an old measurement to a new GUID merely by matching its name.
+        // Exact connection identity, not server name: preserve good measurements
+        // across a regenerated GUID while invalidating a changed configuration.
+        val old=delays.toMap()
+        val oldFingerprints=pingFingerprints.toMap()
+        val byIdentity=old.entries.filter{it.value>=0L && oldFingerprints[it.key]!=null}
+            .groupBy{oldFingerprints[it.key]!!}
+        clearPingHistory()
         val current=repo.servers.toSet()
-        delays.keys.retainAll(current)
+        for(guid in current){
+            val key=pingFingerprint(guid)?:continue
+            val previous=if(oldFingerprints[guid]==key)old[guid] else byIdentity[key]?.singleOrNull()?.value
+            if(previous!=null){delays[guid]=previous;pingFingerprints[guid]=key}
+        }
         pingTargets=pingTargets.intersect(current)
     }
     private fun catalogRetryMessage()=tr("دریافت سرورها موقتاً ناموفق است؛ دوباره تلاش کنید.","Server list temporarily unavailable. Try again.")
@@ -1515,7 +1544,7 @@ class MainActivity : ComponentActivity() {
         account=null; sessionStore.clear(); catalogPending=false; restoreRetryAt=0L; usageStale=false
         cancelUsagePoll()
         if(running) LauncherManager.stopService(this@MainActivity) else clearCatalog()
-        delays.clear();pingTargets=emptySet();resetActivePing()
+        clearPingHistory();pingTargets=emptySet();resetActivePing()
         render(tr("نشست لغو شده یا منقضی شده است؛ دوباره وارد شوید.","Session revoked or expired. Sign in again."))
     }
     private fun tryImport(a: DeltaAccount):Boolean = synchronized(catalogLock) {
@@ -1546,7 +1575,7 @@ class MainActivity : ComponentActivity() {
             } }
             busy = false;manualLogin=false
             result.onSuccess { (a, imported) ->
-                account=a; catalogPending=!imported; usageStale=false; delays.clear();pingTargets=emptySet(); input.text.clear()
+                account=a; catalogPending=!imported; usageStale=false; clearPingHistory();pingTargets=emptySet(); input.text.clear()
                 render(if (!imported) catalogRetryMessage() else if (repo.servers.isEmpty()) tr("کانفیگ اختصاصی فعال در دسترس نیست.","No active dedicated server available.") else tr("به دلتا خوش آمدید","Welcome to Delta"))
             }
                 .onFailure { account = null; render(when {
@@ -1679,7 +1708,7 @@ class MainActivity : ComponentActivity() {
         cancelUsagePoll()
         val previous = account
         previous?.let{DeltaRefreshCursor(it.token).clear()}
-        account = null; sessionStore.clear(); catalogPending=false; restoreRetryAt=0L; usageStale=false; clearCatalog(); delays.clear();pingTargets=emptySet(); resetActivePing(); input.text.clear(); password.text.clear();hideDrawer();serverSection.visibility=View.GONE
+        account = null; sessionStore.clear(); catalogPending=false; restoreRetryAt=0L; usageStale=false; clearCatalog(); clearPingHistory();pingTargets=emptySet(); resetActivePing(); input.text.clear(); password.text.clear();hideDrawer();serverSection.visibility=View.GONE
         render(tr("از حساب خارج شدید.","Signed out."))
         if (previous != null) lifecycleScope.launch(Dispatchers.IO) { runCatching { accountApi.logout(previous.token) } }
     }
