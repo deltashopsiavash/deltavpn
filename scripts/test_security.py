@@ -83,3 +83,7 @@ assert 'testedGuid == deltaRunningGuid && testedSince == deltaConnectedSince' in
 assert 'https://captive.apple.com/hotspot-detect.html' in prep
 assert 'activeTunnelPing' not in ui
 print("DELTA_ACTIVE_PING_SOURCE_CONTRACTS_OK")
+
+# BroadcastReceiver's this is not an Android Context.
+assert 'MessageHelper.sendMsg2TestService(this@MainActivity,TestServiceMessage(AppConfig.MSG_MEASURE_CONFIG_CANCEL))' in ui
+print("DELTA_RECEIVER_CONTEXT_CONTRACT_OK")
