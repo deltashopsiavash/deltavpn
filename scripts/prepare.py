@@ -65,6 +65,39 @@ state_code = replace_exact(state_code, "object CoreServiceManager {", """object 
     fun deltaTrafficGeneration(): Long =
         if (deltaStatsReady) deltaStatsEpoch else -1L
 
+    // HEV sends packets to the configured local SOCKS port. For custom JSON,
+    // normalize only an unambiguous SOCKS inbound; preserve its routing tag,
+    // sniffing, and all remote outbounds. Never open a LAN listener.
+    private fun deltaNormalizeLocalSocks(raw:String, custom:Boolean):String {
+        if(!custom || !SettingsManager.isUsingHevTun())return raw
+        val root=com.google.gson.JsonParser.parseString(raw).asJsonObject
+        val inbounds=root.getAsJsonArray("inbounds") ?: return raw
+        val socks=inbounds.mapNotNull{it.takeIf{v->v.isJsonObject}?.asJsonObject}
+            .filter{it.get("protocol")?.asString=="socks"}
+        val port=SettingsManager.getSocksPort()
+        val target=socks.firstOrNull{it.get("port")?.asString==port.toString()} ?: socks.singleOrNull() ?: return raw
+        if(inbounds.any{it.isJsonObject&&it.asJsonObject!==target&&it.asJsonObject.get("port")?.asString==port.toString()})return raw
+        val settings=target.get("settings")?.takeIf{it.isJsonObject}?.asJsonObject
+            ?:com.google.gson.JsonObject().also{target.add("settings",it)}
+        val user=SettingsManager.getSocksUsername()
+        val pass=SettingsManager.getSocksPassword()
+        // Never downgrade a custom inbound that explicitly requires authentication.
+        if(settings.get("auth")?.asString=="password"&&(user.isNullOrEmpty()||pass.isNullOrEmpty()))return raw
+        target.addProperty("listen","127.0.0.1")
+        target.addProperty("port",port)
+        settings.addProperty("udp",true)
+        if(!user.isNullOrEmpty()&&!pass.isNullOrEmpty()){
+            settings.addProperty("auth","password")
+            settings.add("accounts",com.google.gson.JsonArray().apply{
+                add(com.google.gson.JsonObject().apply{addProperty("user",user);addProperty("pass",pass)})
+            })
+        }else{
+            settings.addProperty("auth","noauth")
+            settings.remove("accounts")
+        }
+        return root.toString()
+    }
+
     private fun deltaTrafficConfig(raw: String): String {
         val json = com.google.gson.JsonParser.parseString(raw).asJsonObject
         if (!json.has("stats") || !json.get("stats").isJsonObject)
@@ -79,7 +112,7 @@ state_code = replace_exact(state_code, "object CoreServiceManager {", """object 
     }
 """)
 state_code = replace_exact(state_code, "        coreController.startLoop(result.content, tunFd)", """        val deltaEpoch = invalidateDeltaTraffic()
-        coreController.startLoop(deltaTrafficConfig(result.content), tunFd)
+        coreController.startLoop(deltaTrafficConfig(deltaNormalizeLocalSocks(result.content, config.configType == com.v2ray.ang.enums.EConfigType.CUSTOM)), tunFd)
         synchronized(deltaStatsLock) {
             if (deltaStatsEpoch == deltaEpoch && isRunning()) deltaStatsReady = true
         }""")
@@ -300,9 +333,30 @@ probe = replace_exact(probe, "private suspend fun startRealPing(guid: String): L
 start = probe.index("        if (!config.configType.isComplexType()", probe.index("private suspend fun startRealPing"))
 end = probe.index("        val configResult", start)
 probe = probe[:start] + probe[end:]
-probe = replace_exact(probe, "            CoreNativeManager.measureOutboundDelay(configResult.content, SettingsManager.getDelayTestUrl())", "            CoreNativeManager.measureOutboundDelay(configResult.content, url)")
+probe = replace_exact(probe, "            CoreNativeManager.measureOutboundDelay(configResult.content, SettingsManager.getDelayTestUrl())", "            CoreNativeManager.measureOutboundDelay(deltaProbeConfig(configResult.content, config.configType), url)")
 probe = replace_exact(probe, "        return RealPingExecutionLimiter.run(config.configType) {", """        currentCoroutineContext().ensureActive()
         return RealPingExecutionLimiter.run(config.configType) {""")
+# Standalone native probes discard routing/DNS. For an unambiguous custom
+# config whose first outbound is direct/block, select its single real proxy
+# outbound instead of accidentally measuring the physical internet.
+probe = replace_exact(probe, "    private fun startTcping(guid: String): Long {", """    private fun deltaProbeConfig(raw:String,type:EConfigType):String {
+        if(type!=EConfigType.CUSTOM)return raw
+        val root=com.google.gson.JsonParser.parseString(raw).asJsonObject
+        val out=root.getAsJsonArray("outbounds") ?: error("No outbounds")
+        val remote=setOf("vless","vmess","trojan","shadowsocks","socks","http","wireguard","hysteria2","hysteria")
+        val candidates=out.mapNotNull{it.takeIf{v->v.isJsonObject}?.asJsonObject}
+            .filter{it.get("protocol")?.asString in remote}
+        if(out.size()>0&&out[0].isJsonObject&&out[0].asJsonObject.get("protocol")?.asString in remote)return raw
+        val target=candidates.singleOrNull() ?: error("No unambiguous proxy for standalone test")
+        val ordered=com.google.gson.JsonArray().apply{
+            add(target)
+            out.forEach{if(it!==target)add(it)}
+        }
+        root.add("outbounds",ordered)
+        return root.toString()
+    }
+
+    private fun startTcping(guid: String): Long {""")
 worker.write_text(probe)
 # Connected ping already uses the running core. Do not add a separate IP lookup.
 state_code = service_manager.read_text()
@@ -310,10 +364,44 @@ state_code = service_manager.read_text()
 state_code = replace_exact(state_code, "    private var isReloading = false", """    private var isReloading = false
     @Volatile private var deltaConnectedSince = 0L
     @Volatile private var deltaRunningGuid = ""
+    @Volatile private var deltaLastVerified=0L
     private fun deltaRunningState() = "$deltaConnectedSince|$deltaRunningGuid"
+
+    // A real HTTPS request through the local SOCKS inbound used by HEV, with
+    // normal TLS verification and no direct-network fallback.
+    private val deltaSocksClient by lazy {
+        okhttp3.OkHttpClient.Builder()
+            .proxy(java.net.Proxy(java.net.Proxy.Type.SOCKS,
+                java.net.InetSocketAddress("127.0.0.1",SettingsManager.getSocksPort())))
+            .connectTimeout(6,java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(6,java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(8,java.util.concurrent.TimeUnit.SECONDS)
+            .followRedirects(false).followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .connectionPool(okhttp3.ConnectionPool(0,1,java.util.concurrent.TimeUnit.SECONDS))
+            .build()
+    }
+    private fun deltaMeasureRunning(url:String):Long {
+        val guid=deltaRunningGuid
+        val since=deltaConnectedSince
+        val value=if(!SettingsManager.isUsingHevTun()||!SettingsManager.getSocksUsername().isNullOrEmpty()){
+            coreController.measureDelay(url)
+        }else{
+            val start=android.os.SystemClock.elapsedRealtime()
+            val request=okhttp3.Request.Builder().url(url).header("Connection","close").get().build()
+            deltaSocksClient.newCall(request).execute().use{response->
+                if(response.code==200||response.code==204)
+                    android.os.SystemClock.elapsedRealtime()-start else -1L
+            }
+        }
+        if(value>=0L&&!isReloading&&guid==deltaRunningGuid&&since==deltaConnectedSince)
+            deltaLastVerified=android.os.SystemClock.elapsedRealtime()
+        return value
+    }
 """)
 state_code = replace_exact(state_code, '        if (!isReload) {\n            MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_START_SUCCESS, "")\n        }', """        val previousGuid = deltaRunningGuid
         deltaRunningGuid = guid
+        deltaLastVerified=0L
         if (!isReload) {
             deltaConnectedSince = android.os.SystemClock.elapsedRealtime()
             MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_START_SUCCESS, deltaRunningState())
@@ -340,7 +428,7 @@ state_code = state_code[:start] + """            val testedGuid = deltaRunningGu
                 ensureActive()
                 if (isReloading || testedGuid != deltaRunningGuid || testedSince != deltaConnectedSince) break
                 time = try {
-                    coreController.measureDelay(url)
+                    deltaMeasureRunning(url)
                 } catch (_: Exception) {
                     -1L
                 }
@@ -350,7 +438,19 @@ state_code = state_code[:start] + """            val testedGuid = deltaRunningGu
             if (isReloading || testedGuid != deltaRunningGuid || testedSince != deltaConnectedSince) time = -1L
 """ + state_code[end:]
 state_code = replace_exact(state_code, "                if (isRunning()) {\n                    MessageHelper.sendMsg2UI(service, AppConfig.MSG_MEASURE_DELAY_RESULT", "                if (isRunning() && !isReloading && testedGuid == deltaRunningGuid && testedSince == deltaConnectedSince) {\n                    MessageHelper.sendMsg2UI(service, AppConfig.MSG_MEASURE_DELAY_RESULT")
+# A temporary in-place core reload is not a disconnected VPN service.
+state_code = replace_exact(state_code, "                    if (isRunning()) {\n                        NotificationManager.startSpeedNotification()", "                    if (isRunning() || isReloading) {\n                        if(!isReloading)NotificationManager.startSpeedNotification()")
+# Serialize reloads from network handover, health repair and explicit refresh.
+state_code = replace_exact(state_code, "    private fun reloadCore(): Boolean {", "    @Synchronized private fun reloadCore(): Boolean {")
 service_manager.write_text(state_code)
+
+monitor=src/"service/NetworkMonitor.kt"
+monitor_code=monitor.read_text()
+monitor_code=replace_exact(monitor_code,"const val HANDOVER_DEBOUNCE_MS = 1000L","const val HANDOVER_DEBOUNCE_MS = 2500L")
+monitor_code=replace_exact(monitor_code,"            // it's a good idea to refresh capabilities\n            onUnderlyingNetworksChanged(arrayOf(network))","            if(network==upstream)onUnderlyingNetworksChanged(arrayOf(network))")
+monitor_code=replace_exact(monitor_code,"            onUnderlyingNetworksChanged(null)","            if(network==upstream)onUnderlyingNetworksChanged(null)")
+monitor_code=replace_exact(monitor_code,"                onHandover()","                if(registered&&upstream==network)onHandover()")
+monitor.write_text(monitor_code)
 
 # Bind each VPN start to the validated monotonic deadline, including in the daemon process.
 launcher = src / "core/LauncherManager.kt"
@@ -563,9 +663,9 @@ vpn_code=replace_exact(vpn_code,"                deltaHandler.post {\n          
 """)
 vpn_code=replace_exact(vpn_code,"                        deltaDeadline=a.deadlineElapsed","""                        deltaDeadline=a.deadlineElapsed
                         val now=android.os.SystemClock.elapsedRealtime()
-                        if(deltaProbeFailures>=2&&deltaSecurity.autoRecovery()&&!deltaSecurity.paused()&&(deltaLastRepair==0L||now-deltaLastRepair>=120000L)){
+                        if(deltaProbeFailures>=3&&deltaSecurity.autoRecovery()&&!deltaSecurity.paused()&&(deltaLastRepair==0L||now-deltaLastRepair>=120000L)){
                             deltaProbeFailures=0;deltaLastRepair=now
-                            if(!CoreServiceManager.reloadDeltaSubscription()){stopAllService();return@onSuccess}
+                            if(!CoreServiceManager.reloadDeltaSubscription()&&!CoreServiceManager.isRunning()){stopAllService();return@onSuccess}
                         }""")
 # Stop rather than endlessly auto-reconnect an exhausted or explicitly revoked subscription.
 vpn_code=replace_exact(vpn_code,"if(!a.canConnect || a.remainingSeconds()<=0){stopAllService();return@onSuccess}","if(!a.canConnect || a.remainingSeconds()<=0){deltaSecurity.pause(true);stopAllService();return@onSuccess}")
@@ -587,10 +687,11 @@ state_code=replace_exact(state_code,"    fun reloadDeltaSubscription(): Boolean 
     fun deltaHealthProbe():Boolean?{
         if(isReloading)return null
         if(!isRunning())return false
-        val first=runCatching{coreController.measureDelay(SettingsManager.getDelayTestUrl())}.getOrDefault(-1L)
-        if(first>0L)return true
+        if(deltaLastVerified>0L&&android.os.SystemClock.elapsedRealtime()-deltaLastVerified<30000L)return true
+        val first=runCatching{deltaMeasureRunning(SettingsManager.getDelayTestUrl())}.getOrDefault(-1L)
+        if(first>=0L)return true
         if(isReloading)return null
-        return runCatching{coreController.measureDelay(SettingsManager.getDelayTestUrl(true))>0L}.getOrDefault(false)
+        return runCatching{deltaMeasureRunning("https://cp.cloudflare.com/generate_204")>=0L}.getOrDefault(false)
     }""")
 service_manager.write_text(state_code)
 
@@ -600,8 +701,8 @@ gradle = app / "build.gradle.kts"
 s = gradle.read_text()
 for old, new in [
     ('applicationId = "com.v2ray.ang"', 'applicationId = "com.delta.vpn"'),
-    ('versionCode = 755', 'versionCode = 39'),
-    ('versionName = "2.3.15"', 'versionName = "1.9.2"'),
+    ('versionCode = 755', 'versionCode = 40'),
+    ('versionName = "2.3.15"', 'versionName = "1.9.3"'),
     ('applicationIdSuffix = ".fdroid"', ''),
 ]:
     assert old in s, old
