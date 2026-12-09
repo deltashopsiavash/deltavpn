@@ -500,7 +500,7 @@ class MainActivity : ComponentActivity() {
                     // If the tunnel started outside this screen, stop any disconnected batch.
                     if(pingRequest!=null){
                         pingRequest=null;quickMode=false
-                        MessageHelper.sendMsg2TestService(this,TestServiceMessage(AppConfig.MSG_MEASURE_CONFIG_CANCEL))
+                        MessageHelper.sendMsg2TestService(this@MainActivity,TestServiceMessage(AppConfig.MSG_MEASURE_CONFIG_CANCEL))
                     }
                     stateQueryGeneration++; stateKnown = true; running = true; transitioning = false; timer.removeCallbacks(timeout)
                     render(tr("اتصال برقرار است","Connected")); maybeRestore()
