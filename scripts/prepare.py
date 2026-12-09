@@ -77,13 +77,15 @@ state_code = replace_exact(state_code, "object CoreServiceManager {", """object 
         val port=SettingsManager.getSocksPort()
         val target=socks.firstOrNull{it.get("port")?.asString==port.toString()} ?: socks.singleOrNull() ?: return raw
         if(inbounds.any{it.isJsonObject&&it.asJsonObject!==target&&it.asJsonObject.get("port")?.asString==port.toString()})return raw
-        target.addProperty("listen","127.0.0.1")
-        target.addProperty("port",port)
         val settings=target.get("settings")?.takeIf{it.isJsonObject}?.asJsonObject
             ?:com.google.gson.JsonObject().also{target.add("settings",it)}
-        settings.addProperty("udp",true)
         val user=SettingsManager.getSocksUsername()
         val pass=SettingsManager.getSocksPassword()
+        // Never downgrade a custom inbound that explicitly requires authentication.
+        if(settings.get("auth")?.asString=="password"&&(user.isNullOrEmpty()||pass.isNullOrEmpty()))return raw
+        target.addProperty("listen","127.0.0.1")
+        target.addProperty("port",port)
+        settings.addProperty("udp",true)
         if(!user.isNullOrEmpty()&&!pass.isNullOrEmpty()){
             settings.addProperty("auth","password")
             settings.add("accounts",com.google.gson.JsonArray().apply{
@@ -362,6 +364,7 @@ state_code = service_manager.read_text()
 state_code = replace_exact(state_code, "    private var isReloading = false", """    private var isReloading = false
     @Volatile private var deltaConnectedSince = 0L
     @Volatile private var deltaRunningGuid = ""
+    @Volatile private var deltaLastVerified=0L
     private fun deltaRunningState() = "$deltaConnectedSince|$deltaRunningGuid"
 
     // A real HTTPS request through the local SOCKS inbound used by HEV, with
@@ -379,18 +382,26 @@ state_code = replace_exact(state_code, "    private var isReloading = false", ""
             .build()
     }
     private fun deltaMeasureRunning(url:String):Long {
-        if(!SettingsManager.isUsingHevTun()||!SettingsManager.getSocksUsername().isNullOrEmpty())
-            return coreController.measureDelay(url)
-        val start=android.os.SystemClock.elapsedRealtime()
-        val request=okhttp3.Request.Builder().url(url).header("Connection","close").get().build()
-        deltaSocksClient.newCall(request).execute().use{response->
-            return if(response.code==200||response.code==204)
-                android.os.SystemClock.elapsedRealtime()-start else -1L
+        val guid=deltaRunningGuid
+        val since=deltaConnectedSince
+        val value=if(!SettingsManager.isUsingHevTun()||!SettingsManager.getSocksUsername().isNullOrEmpty()){
+            coreController.measureDelay(url)
+        }else{
+            val start=android.os.SystemClock.elapsedRealtime()
+            val request=okhttp3.Request.Builder().url(url).header("Connection","close").get().build()
+            deltaSocksClient.newCall(request).execute().use{response->
+                if(response.code==200||response.code==204)
+                    android.os.SystemClock.elapsedRealtime()-start else -1L
+            }
         }
+        if(value>=0L&&!isReloading&&guid==deltaRunningGuid&&since==deltaConnectedSince)
+            deltaLastVerified=android.os.SystemClock.elapsedRealtime()
+        return value
     }
 """)
 state_code = replace_exact(state_code, '        if (!isReload) {\n            MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_START_SUCCESS, "")\n        }', """        val previousGuid = deltaRunningGuid
         deltaRunningGuid = guid
+        deltaLastVerified=0L
         if (!isReload) {
             deltaConnectedSince = android.os.SystemClock.elapsedRealtime()
             MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_START_SUCCESS, deltaRunningState())
@@ -676,6 +687,7 @@ state_code=replace_exact(state_code,"    fun reloadDeltaSubscription(): Boolean 
     fun deltaHealthProbe():Boolean?{
         if(isReloading)return null
         if(!isRunning())return false
+        if(deltaLastVerified>0L&&android.os.SystemClock.elapsedRealtime()-deltaLastVerified<30000L)return true
         val first=runCatching{deltaMeasureRunning(SettingsManager.getDelayTestUrl())}.getOrDefault(-1L)
         if(first>=0L)return true
         if(isReloading)return null
