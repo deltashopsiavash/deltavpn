@@ -236,14 +236,19 @@ probe = probe[:start] + """    fun start() {
         totalCount.set(targets.size)
         val retry = ConcurrentLinkedQueue<String>()
         val primary = SettingsManager.getDelayTestUrl()
-        val alternate = if (primary == "https://cp.cloudflare.com/generate_204")
-            SettingsManager.getDelayTestUrl(true) else "https://cp.cloudflare.com/generate_204"
+        val endpoints = listOf(primary, "https://cp.cloudflare.com/generate_204",
+            "https://captive.apple.com/hotspot-detect.html", SettingsManager.getDelayTestUrl(true)).distinct().take(3)
         scope.launch {
             try {
                 runPass(targets, primary, if (onlyTcp) null else retry)
-                ensureActive()
-                if (!onlyTcp && retry.isNotEmpty()) {
-                    runPass(retry.toList(), alternate, null)
+                if (!onlyTcp) {
+                    for (index in 1 until endpoints.size) {
+                        ensureActive()
+                        val pending = retry.toList()
+                        if (pending.isEmpty()) break
+                        retry.clear()
+                        runPass(pending, endpoints[index], if (index < endpoints.lastIndex) retry else null)
+                    }
                 }
                 ensureActive()
                 onEvent(RealPingEvent.Finish("0"))
@@ -302,12 +307,49 @@ worker.write_text(probe)
 # Connected ping already uses the running core. Do not add a separate IP lookup.
 state_code = service_manager.read_text()
 # The daemon owns the actual connected time, independent of UI lifecycle.
-state_code = replace_exact(state_code, "    private var isReloading = false", "    private var isReloading = false\n    @Volatile private var deltaConnectedSince = 0L")
-state_code = replace_exact(state_code, '            MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_START_SUCCESS, "")', '            deltaConnectedSince = android.os.SystemClock.elapsedRealtime()\n            MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_START_SUCCESS, deltaConnectedSince.toString())')
-state_code = replace_exact(state_code, 'MessageHelper.sendMsg2UI(serviceControl.getService(), AppConfig.MSG_STATE_RUNNING, "")', 'MessageHelper.sendMsg2UI(serviceControl.getService(), AppConfig.MSG_STATE_RUNNING, deltaConnectedSince.toString())')
-state_code = replace_exact(state_code, "    fun stopCoreLoop(): Boolean {", "    fun stopCoreLoop(): Boolean {\n        deltaConnectedSince = 0L")
+state_code = replace_exact(state_code, "    private var isReloading = false", """    private var isReloading = false
+    @Volatile private var deltaConnectedSince = 0L
+    @Volatile private var deltaRunningGuid = ""
+    private fun deltaRunningState() = "$deltaConnectedSince|$deltaRunningGuid"
+""")
+state_code = replace_exact(state_code, '        if (!isReload) {\n            MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_START_SUCCESS, "")\n        }', """        val previousGuid = deltaRunningGuid
+        deltaRunningGuid = guid
+        if (!isReload) {
+            deltaConnectedSince = android.os.SystemClock.elapsedRealtime()
+            MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_START_SUCCESS, deltaRunningState())
+        } else if (previousGuid != guid) {
+            MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_RUNNING, deltaRunningState())
+        }""")
+state_code = replace_exact(state_code, 'MessageHelper.sendMsg2UI(serviceControl.getService(), AppConfig.MSG_STATE_RUNNING, "")', 'MessageHelper.sendMsg2UI(serviceControl.getService(), AppConfig.MSG_STATE_RUNNING, deltaRunningState())')
+state_code = replace_exact(state_code, "    fun stopCoreLoop(): Boolean {", "    fun stopCoreLoop(): Boolean {\n        deltaConnectedSince = 0L\n        deltaRunningGuid = \"\"")
 state_code = replace_exact(state_code, "            val endpoint = if (time >= 0) SpeedtestManager.getRemoteIPInfo() else null\n", "")
 state_code = replace_exact(state_code, "                country = endpoint?.country,\n                ipAddress = endpoint?.ipAddress,\n", "")
+# Use independent HTTPS destinations on the already-running core, not a TCP
+# measurement or a test of another server. Reject a result after a GUID change.
+start = state_code.index("            var time = -1L", state_code.index("private fun measureV2rayDelay"))
+end = state_code.index("            val result = ConnectionTestResult(", start)
+state_code = state_code[:start] + """            val testedGuid = deltaRunningGuid
+            val testedSince = deltaConnectedSince
+            var time = -1L
+            var errorStr = ""
+            val endpoints = listOf(SettingsManager.getDelayTestUrl(),
+                "https://cp.cloudflare.com/generate_204",
+                "https://captive.apple.com/hotspot-detect.html",
+                SettingsManager.getDelayTestUrl(true)).distinct().take(3)
+            for (url in endpoints) {
+                ensureActive()
+                if (isReloading || testedGuid != deltaRunningGuid || testedSince != deltaConnectedSince) break
+                time = try {
+                    coreController.measureDelay(url)
+                } catch (_: Exception) {
+                    -1L
+                }
+                if (time > 0L) break
+            }
+            ensureActive()
+            if (isReloading || testedGuid != deltaRunningGuid || testedSince != deltaConnectedSince) time = -1L
+""" + state_code[end:]
+state_code = replace_exact(state_code, "                if (isRunning()) {\n                    MessageHelper.sendMsg2UI(service, AppConfig.MSG_MEASURE_DELAY_RESULT", "                if (isRunning() && !isReloading && testedGuid == deltaRunningGuid && testedSince == deltaConnectedSince) {\n                    MessageHelper.sendMsg2UI(service, AppConfig.MSG_MEASURE_DELAY_RESULT")
 service_manager.write_text(state_code)
 
 # Bind each VPN start to the validated monotonic deadline, including in the daemon process.
@@ -558,8 +600,8 @@ gradle = app / "build.gradle.kts"
 s = gradle.read_text()
 for old, new in [
     ('applicationId = "com.v2ray.ang"', 'applicationId = "com.delta.vpn"'),
-    ('versionCode = 755', 'versionCode = 38'),
-    ('versionName = "2.3.15"', 'versionName = "1.9.1"'),
+    ('versionCode = 755', 'versionCode = 39'),
+    ('versionName = "2.3.15"', 'versionName = "1.9.2"'),
     ('applicationIdSuffix = ".fdroid"', ''),
 ]:
     assert old in s, old
