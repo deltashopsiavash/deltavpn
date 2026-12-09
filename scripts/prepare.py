@@ -219,15 +219,85 @@ notice = notice[:start] + """    private fun deltaSendTraffic(now: Long, down: L
 """ + notice[end:]
 notification.write_text(notice)
 
-# Real ping uses the configured proxy, not a one-second preliminary TCP gate.
+# Real ping: test every profile once before retrying failures, with bounded native
+# concurrency and a different CDN endpoint. Preserve the upstream global CUSTOM
+# lock: parallel full-config teardown can crash the JNI test process.
 worker = src / "service/RealPingWorkerService.kt"
 probe = worker.read_text()
+probe = replace_exact(probe, "import kotlinx.coroutines.joinAll", """import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import java.util.concurrent.ConcurrentLinkedQueue""")
+probe = replace_exact(probe, "private val concurrency = SettingsManager.getRealPingConcurrency()", "private val concurrency = SettingsManager.getRealPingConcurrency().coerceIn(1, 4)")
+start = probe.index("    fun start() {")
+end = probe.index("    fun cancel()", start)
+probe = probe[:start] + """    fun start() {
+        val targets = guids.distinct()
+        totalCount.set(targets.size)
+        val retry = ConcurrentLinkedQueue<String>()
+        val primary = SettingsManager.getDelayTestUrl()
+        val alternate = if (primary == "https://cp.cloudflare.com/generate_204")
+            SettingsManager.getDelayTestUrl(true) else "https://cp.cloudflare.com/generate_204"
+        scope.launch {
+            try {
+                runPass(targets, primary, if (onlyTcp) null else retry)
+                ensureActive()
+                if (!onlyTcp && retry.isNotEmpty()) {
+                    runPass(retry.toList(), alternate, null)
+                }
+                ensureActive()
+                onEvent(RealPingEvent.Finish("0"))
+            } catch (_: CancellationException) {
+                // A cancelled batch must not publish completion or stale results.
+            } finally {
+                close()
+            }
+        }
+    }
+
+    private suspend fun runPass(
+        targets: List<String>,
+        url: String,
+        retry: ConcurrentLinkedQueue<String>?
+    ) {
+        val jobs = targets.map { guid ->
+            scope.launch {
+                runningCount.incrementAndGet()
+                try {
+                    ensureActive()
+                    val value = try {
+                        if (onlyTcp) startTcping(guid) else startRealPing(guid, url)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        -1L
+                    }
+                    ensureActive()
+                    if (value <= 0L && retry != null) {
+                        retry.add(guid)
+                    } else {
+                        onEvent(RealPingEvent.Result(guid, if (value > 0L) value else -1L))
+                        totalCount.decrementAndGet()
+                    }
+                } finally {
+                    val left = runningCount.decrementAndGet()
+                    if (scope.isActive) {
+                        onEvent(RealPingEvent.Progress("$left / " + totalCount.get()))
+                    }
+                }
+            }
+        }
+        joinAll(*jobs.toTypedArray())
+    }
+
+""" + probe[end:]
+probe = replace_exact(probe, "private suspend fun startRealPing(guid: String): Long", "private suspend fun startRealPing(guid: String, url: String): Long")
 start = probe.index("        if (!config.configType.isComplexType()", probe.index("private suspend fun startRealPing"))
 end = probe.index("        val configResult", start)
 probe = probe[:start] + probe[end:]
-probe = replace_exact(probe, "            CoreNativeManager.measureOutboundDelay(configResult.content, SettingsManager.getDelayTestUrl())", """            val first = CoreNativeManager.measureOutboundDelay(configResult.content, SettingsManager.getDelayTestUrl())
-            if(first>0L) first else CoreNativeManager.measureOutboundDelay(configResult.content, SettingsManager.getDelayTestUrl(true))""")
-probe = replace_exact(probe, "                } catch (_: Throwable) {\n                    // ignore", "                } catch (_: CancellationException) {\n                    // cancelled batch: do not emit stale results\n                } catch (_: Exception) {\n                    if(scope.isActive) onEvent(RealPingEvent.Result(guid, -1L))")
+probe = replace_exact(probe, "            CoreNativeManager.measureOutboundDelay(configResult.content, SettingsManager.getDelayTestUrl())", "            CoreNativeManager.measureOutboundDelay(configResult.content, url)")
+probe = replace_exact(probe, "        return RealPingExecutionLimiter.run(config.configType) {", """        currentCoroutineContext().ensureActive()
+        return RealPingExecutionLimiter.run(config.configType) {""")
 worker.write_text(probe)
 # Connected ping already uses the running core. Do not add a separate IP lookup.
 state_code = service_manager.read_text()
@@ -488,8 +558,8 @@ gradle = app / "build.gradle.kts"
 s = gradle.read_text()
 for old, new in [
     ('applicationId = "com.v2ray.ang"', 'applicationId = "com.delta.vpn"'),
-    ('versionCode = 755', 'versionCode = 37'),
-    ('versionName = "2.3.15"', 'versionName = "1.9.0"'),
+    ('versionCode = 755', 'versionCode = 38'),
+    ('versionName = "2.3.15"', 'versionName = "1.9.1"'),
     ('applicationIdSuffix = ".fdroid"', ''),
 ]:
     assert old in s, old
