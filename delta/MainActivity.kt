@@ -385,6 +385,9 @@ class MainActivity : ComponentActivity() {
     private var activeTunnelPing = false
     private var activePingGuid: String? = null
     private val delays = mutableMapOf<String, Long>()
+    private var pingTargets = emptySet<String>()
+    private var pingProgressAt = 0L
+    private val pingIdleLimitMs = 90000L
     private val green = Color.parseColor("#50D39A")
     private val yellow = Color.parseColor("#F3C95C")
     private val red = Color.parseColor("#F47C83")
@@ -447,17 +450,28 @@ class MainActivity : ComponentActivity() {
                     if (!activeTunnelPing && pingRequest != null && intent.getStringExtra(MessageHelper.EXTRA_REQUEST_ID) == pingRequest) {
                         @Suppress("DEPRECATION")
                         val result = intent.getSerializableExtra("content") as? RealPingResult
-                        if (result != null) { delays[result.guid] = result.delayMillis; render() }
+                        if (result != null && result.guid in pingTargets) {
+                            pingProgressAt=android.os.SystemClock.elapsedRealtime()
+                            delays[result.guid] = result.delayMillis
+                            render(pingBatchStatus())
+                        }
+                    }
+                }
+                AppConfig.MSG_MEASURE_CONFIG_NOTIFY -> {
+                    if (!activeTunnelPing && pingRequest != null && intent.getStringExtra(MessageHelper.EXTRA_REQUEST_ID) == pingRequest) {
+                        pingProgressAt=android.os.SystemClock.elapsedRealtime()
                     }
                 }
                 AppConfig.MSG_MEASURE_CONFIG_FINISH, AppConfig.MSG_MEASURE_CONFIG_CANCEL -> {
                     if (!activeTunnelPing && pingRequest != null && intent.getStringExtra(MessageHelper.EXTRA_REQUEST_ID) == pingRequest) {
-                        val complete = intent.getIntExtra("key",0) == AppConfig.MSG_MEASURE_CONFIG_FINISH
+                        val complete = intent.getIntExtra("key",0) == AppConfig.MSG_MEASURE_CONFIG_FINISH && pingTargets.all{it in delays}
                         pingRequest = null
                         if (quickMode && complete) finishQuick() else {
                             quickMode = false
                             if(phase==Phase.QUICK){endAttempt(true,tr("تست سرورها ناموفق بود.","Server test failed."));return}
-                            render(if (complete && delays.values.any{it>0}) tr("تست سرورها پایان یافت.","Server test finished.") else if(complete) tr("هیچ سروری به تست پینگ پاسخ نداد.","No server responded to the ping test.") else tr("تست لغو شد.","Test cancelled."))
+                            val ok=pingTargets.count{(delays[it]?:-1L)>0L}
+                            val total=pingTargets.size
+                            render(if (complete) tr("تست کامل شد؛ $ok از $total پاسخ دادند.","Test complete: $ok of $total responded.") else tr("تست ناتمام؛ $ok از $total پاسخ دادند.","Test incomplete: $ok of $total responded."))
                         }
                     }
                 }
@@ -937,16 +951,33 @@ class MainActivity : ComponentActivity() {
             return
         }
         quickMode=quick
-        pingRequest = id; delays.clear(); render(if(quick)tr("در حال یافتن سریع‌ترین سرور…","Finding the fastest server…") else tr("در حال تست واقعی سرورها…","Testing servers…"))
+        val targets=repo.servers.distinct()
+        pingTargets=targets.toSet()
+        pingProgressAt=android.os.SystemClock.elapsedRealtime()
+        pingRequest=id;delays.clear();render(pingBatchStatus())
         // Explicit GUIDs only: never allow upstream test cleanup/sorting to modify the catalog.
-        MessageHelper.sendMsg2TestService(this, TestServiceMessage(AppConfig.MSG_MEASURE_CONFIG_START, "", repo.servers), id)
+        MessageHelper.sendMsg2TestService(this, TestServiceMessage(AppConfig.MSG_MEASURE_CONFIG_START, "", targets), id)
+        watchPingBatch(id)
+    }
+    private fun pingBatchStatus():String {
+        val done=pingTargets.count{it in delays}
+        val total=pingTargets.size
+        return if(quickMode)tr("در حال یافتن سریع‌ترین سرور: $done/$total","Finding fastest server: $done/$total")
+        else tr("تست پینگ: $done/$total","Ping test: $done/$total")
+    }
+    private fun watchPingBatch(id:String){
         timer.postDelayed({
-            if (pingRequest == id) {
-                pingRequest = null;quickMode=false
-                MessageHelper.sendMsg2TestService(this, TestServiceMessage(AppConfig.MSG_MEASURE_CONFIG_CANCEL))
-                if(phase==Phase.QUICK)endAttempt(true,tr("مهلت یافتن سرور پایان یافت.","Server search timed out.")) else render(tr("مهلت تست پینگ پایان یافت.","Server test timed out."))
+            if(pingRequest==id && !activeTunnelPing){
+                if(android.os.SystemClock.elapsedRealtime()-pingProgressAt < pingIdleLimitMs){
+                    watchPingBatch(id)
+                }else{
+                    pingRequest=null;quickMode=false
+                    MessageHelper.sendMsg2TestService(this,TestServiceMessage(AppConfig.MSG_MEASURE_CONFIG_CANCEL))
+                    if(phase==Phase.QUICK)endAttempt(true,tr("سرویس تست پاسخ نمی‌دهد.","Test service stopped responding."))
+                    else render(tr("تست ناتمام؛ سرویس پاسخ نمی‌دهد.","Test incomplete; service stopped responding."))
+                }
             }
-        }, 120000)
+        },5000L)
     }
     private fun finishQuick(){
         quickMode=false
@@ -1017,7 +1048,7 @@ class MainActivity : ComponentActivity() {
         if(manualLogin){importButton.animate().scaleX(0.97f).scaleY(0.97f).setDuration(160).start()}
         else {importButton.animate().scaleX(1f).scaleY(1f).setDuration(180).start()}
         pingButton.isEnabled = ready && stateKnown && !busy && !transitioning && pingRequest==null && account!=null && (running || repo.servers.isNotEmpty())
-        pingButton.text = if (pingRequest != null) tr("در حال تست…","Testing…") else tr("📶 تست پینگ","📶 Ping")
+        pingButton.text = if (pingRequest != null && !activeTunnelPing) tr("تست ${pingTargets.count{it in delays}}/${pingTargets.size}","Test ${pingTargets.count{it in delays}}/${pingTargets.size}") else if(pingRequest!=null)tr("در حال تست…","Testing…") else tr("📶 تست پینگ","📶 Ping")
 
         updateUsage()
         updateExpiry()
@@ -1034,7 +1065,8 @@ class MainActivity : ComponentActivity() {
             val chosen = selected == id
             val latency = delays[id]
             val color = when {
-                latency == null || latency <= 0L -> Color.parseColor("#899AB8")
+                latency == null -> Color.parseColor("#899AB8")
+                latency <= 0L -> Color.parseColor("#FF506C")
                 latency < 100L -> Color.parseColor("#00E88F")
                 latency < 200L -> Color.parseColor("#FFD34E")
                 latency < 300L -> Color.parseColor("#FF9A42")
@@ -1068,7 +1100,13 @@ class MainActivity : ComponentActivity() {
             },LinearLayout.LayoutParams(0,-2,1f))
             row.addView(View(this).apply{setBackgroundColor(Color.parseColor("#51698D"))},
                 LinearLayout.LayoutParams(dp(1),dp(24)).apply{leftMargin=dp(5);rightMargin=dp(7)})
-            val pingText=if(latency==null||latency<=0L)"—" else "$latency ms"
+            val pingText=when {
+                latency!=null && latency>0L -> "$latency ms"
+                latency!=null -> tr("بی‌پاسخ","No reply")
+                id in pingTargets && pingRequest!=null && !activeTunnelPing -> "…"
+                id in pingTargets -> tr("ناتمام","Incomplete")
+                else -> "—"
+            }
             row.addView(label(pingText,12,color,true).apply{
                 textDirection=View.TEXT_DIRECTION_LTR;maxLines=1;gravity=Gravity.RIGHT or Gravity.CENTER_VERTICAL
             },LinearLayout.LayoutParams(-2,-2))
@@ -1396,7 +1434,7 @@ class MainActivity : ComponentActivity() {
         account=null; sessionStore.clear(); catalogPending=false; restoreRetryAt=0L; usageStale=false
         cancelUsagePoll()
         if(running) LauncherManager.stopService(this@MainActivity) else clearCatalog()
-        delays.clear()
+        delays.clear();pingTargets=emptySet()
         render(tr("نشست لغو شده یا منقضی شده است؛ دوباره وارد شوید.","Session revoked or expired. Sign in again."))
     }
     private fun tryImport(a: DeltaAccount):Boolean = synchronized(catalogLock) {
@@ -1427,7 +1465,7 @@ class MainActivity : ComponentActivity() {
             } }
             busy = false;manualLogin=false
             result.onSuccess { (a, imported) ->
-                account=a; catalogPending=!imported; usageStale=false; delays.clear(); input.text.clear()
+                account=a; catalogPending=!imported; usageStale=false; delays.clear();pingTargets=emptySet(); input.text.clear()
                 render(if (!imported) catalogRetryMessage() else if (repo.servers.isEmpty()) tr("کانفیگ اختصاصی فعال در دسترس نیست.","No active dedicated server available.") else tr("به دلتا خوش آمدید","Welcome to Delta"))
             }
                 .onFailure { account = null; render(when {
@@ -1517,7 +1555,7 @@ class MainActivity : ComponentActivity() {
                 account=updated;catalogPending=!imported;usageStale=false
                 if(!updated.canConnect||updated.remainingSeconds()<=0L){endAttempt(true,tr("حجم یا اعتبار اشتراک کافی نیست.","Subscription expired or exhausted."));return@onSuccess}
                 if(!imported||!repo.canConnect()){endAttempt(true,catalogRetryMessage());return@onSuccess}
-                delays.clear()
+                delays.clear();pingTargets=emptySet()
                 if(wantQuick){phase=Phase.QUICK;testServers(true)}else startTunnel()
             }.onFailure{
                 if(it is DeltaApiException&&it.sessionRevoked){phase=Phase.IDLE;invalidateSession()}
@@ -1557,7 +1595,7 @@ class MainActivity : ComponentActivity() {
         cancelUsagePoll()
         val previous = account
         previous?.let{DeltaRefreshCursor(it.token).clear()}
-        account = null; sessionStore.clear(); catalogPending=false; restoreRetryAt=0L; usageStale=false; clearCatalog(); delays.clear(); input.text.clear(); password.text.clear();hideDrawer();serverSection.visibility=View.GONE
+        account = null; sessionStore.clear(); catalogPending=false; restoreRetryAt=0L; usageStale=false; clearCatalog(); delays.clear();pingTargets=emptySet(); input.text.clear(); password.text.clear();hideDrawer();serverSection.visibility=View.GONE
         render(tr("از حساب خارج شدید.","Signed out."))
         if (previous != null) lifecycleScope.launch(Dispatchers.IO) { runCatching { accountApi.logout(previous.token) } }
     }
